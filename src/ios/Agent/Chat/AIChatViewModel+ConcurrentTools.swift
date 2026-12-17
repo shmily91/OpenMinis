@@ -153,6 +153,16 @@ extension AIChatViewModel {
         let cancelled: Bool
     }
 
+    // [P1-tool-registry] Registry of the 8 static builtin tools. Built per
+    // dispatch: extensions cannot carry stored properties, and construction is
+    // pure value assembly (definitions from makeAgentTools(), BuiltinTools.swift);
+    // dispatch only ever uses get() on it.
+    private var builtinToolsRegistry: ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult> {
+        let registry = ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>()
+        registerBuiltinTools(into: registry)
+        return registry
+    }
+
     /// Execute a single tool use, returning a self-contained outcome.
     /// All mutations to `messages[msgIdx].blocks[blockIdx]` happen inside
     /// (the VM is @MainActor so this is safe even when invoked from
@@ -492,610 +502,23 @@ extension AIChatViewModel {
 
         let dispatchName = tu.name
         do {
+        if let reg = builtinToolsRegistry.get(dispatchName) {
+            // [P1-tool-registry] Static builtin tools dispatch through the
+            // registry (lazily built from makeAgentTools() definitions).
+            // A miss falls through to the switch, which keeps only user_ask
+            // and the sub-agent tool.
+            let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, tools: tools,
+                                      batchBudget: batchBudget, argsJson: argsJson, toolArgs: toolArgs)
+            let res = try await reg.execute(req)
+            toolOutput = res.output
+            toolSuccess = res.success
+            toolImageData = res.imageData
+            toolImageMimeType = res.imageMimeType
+            toolImageLinuxPath = res.imageLinuxPath
+            toolPageURL = res.pageURL
+            cancelledHere = res.cancelledHere
+        } else {
         switch dispatchName {
-        case "shell_execute":
-            let (command, timeout, delay) = parseToolInput(from: argsJson)
-
-            if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ctLogger.warning("[ToolArgsProbe] shell_execute called with empty command — argsJson=<<<\(argsJson)>>>")
-                toolOutput = "Error: Missing required 'command' parameter. Please call shell_execute again with a non-empty `command` field."
-                toolSuccess = false
-                if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                    messages[msgIdx].blocks[blockIdx].content = toolOutput
-                }
-                break
-            }
-
-            // Offload permission check.
-            ctLogger.info("[OffloadPerm] shell command: \(command)")
-            if let offloadCmd = OffloadPermissionManager.extractOffloadCommand(from: command) {
-                ctLogger.info("[OffloadPerm] matched offload: \(offloadCmd), level: \(OffloadPermissionManager.shared.permissionLevel(for: offloadCmd).rawValue)")
-                let permResult = await OffloadPermissionManager.shared.checkPermission(
-                    for: offloadCmd, sessionId: self.sessionId, fullCommand: command
-                )
-                if case .denied(let msg) = permResult {
-                    ctLogger.info("[OffloadPerm] DENIED: \(offloadCmd)")
-                    toolOutput = msg
-                    toolSuccess = false
-                    if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                        messages[msgIdx].blocks[blockIdx].content = msg
-                    }
-                    break
-                }
-                ctLogger.info("[OffloadPerm] ALLOWED: \(offloadCmd)")
-            } else {
-                ctLogger.info("[OffloadPerm] no offload match for first token")
-            }
-
-            // Delay execution.
-            if delay > 0 {
-                toolDelayWaitCount += 1
-                defer { toolDelayWaitCount -= 1 }
-                // [T-delay-stop-latency] The stop button during the countdown
-                // sets `commandCancelledByUser` (stopCurrentCommand guards on
-                // `toolDelayWaitActive`), but the old loop only re-checked that
-                // flag once per whole second and then slept a FULL second — a
-                // tap landing just after a check waited up to ~1s before the
-                // next check, which read as "stop does nothing" during the
-                // delay phase (the user report). Poll on a short tick instead so
-                // both the button flag AND Task cancellation are honored within
-                // ~100ms, while the visible countdown still refreshes once per
-                // whole second.
-                let totalSeconds = Int(delay)
-                let tickNanos: UInt64 = 100_000_000 // 100ms
-                let ticksPerSecond = 10
-                var lastShownRemaining = -1
-                for tick in 0..<(totalSeconds * ticksPerSecond) {
-                    if commandCancelledByUser || Task.isCancelled {
-                        throw CancellationError()
-                    }
-                    let remaining = totalSeconds - (tick / ticksPerSecond)
-                    if remaining != lastShownRemaining,
-                       msgIdx < self.messages.count, blockIdx < self.messages[msgIdx].blocks.count {
-                        lastShownRemaining = remaining
-                        let mm = remaining / 60
-                        let ss = remaining % 60
-                        let countdown = mm > 0 ? String(format: "%d:%02d", mm, ss) : "\(ss)s"
-                        self.messages[msgIdx].blocks[blockIdx].content = "⏳ Waiting \(countdown) before executing..."
-                        self.scrollToBottomSignal.send()
-                    }
-                    try await Task.sleep(nanoseconds: tickNanos)
-                }
-                // Final cancellation check after the last tick so a tap in the
-                // final 100ms window still aborts before we launch the process.
-                if commandCancelledByUser || Task.isCancelled {
-                    throw CancellationError()
-                }
-            }
-
-            // [T-aojit-shell-stats] Counters before the command; the [AOJIT]
-            // log line after it reports what this command compiled and how
-            // much of it came from AOT images.
-            let aojitToken = await AOJITShellStats.begin()
-            // [SnapPerf] (#460) Wall time of the /var/minis snapshots around
-            // each shell command. They run off the main thread, bounded by
-            // minisSnapshotBudget, and touch only the mounts the command names.
-            let snapHostBase = resolveHostPath(Self.minisLinuxBaseDir)
-            let snapScopes = snapHostBase.map { Self.mountScanScopes(command: command, hostBase: $0) } ?? []
-            let preSnapStart = CFAbsoluteTimeGetCurrent()
-            var preSnapshot = MinisFileSnapshot()
-            if let snapHostBase {
-                preSnapshot = await Self.takeMinisSnapshot(hostBase: snapHostBase, scopes: snapScopes, resolveScopes: true)
-            }
-            ctLogger.info("[SnapPerf] pre files=\(preSnapshot.files.count) ms=\(Int((CFAbsoluteTimeGetCurrent() - preSnapStart) * 1000)) scanOnMain=\(preSnapshot.scannedOnMain) mounts=\(preSnapshot.mountScopes) incomplete=\(preSnapshot.incompleteScopes.sorted())")
-            let result: CommandResult
-            do {
-                var lineBuffer: [String] = []
-                var lastFlush = Date.distantPast
-                let kMaxStreamingDisplayChars = 30_000
-                // [T-ios-flushlines-mainactor] Hop to the main actor before
-                // touching `messages`.
-                //
-                // This closure runs on ISHShellExecutor's reader queue (it is
-                // `executeCommand`'s per-line callback), but `messages` is
-                // @Published on a @MainActor view model and
-                // `scrollToBottomSignal` drives UI. Writing both from a
-                // background queue is a data race on SwiftUI state — the kind
-                // that corrupts the view graph rather than failing cleanly.
-                //
-                // The buffer drain stays OUTSIDE the hop and remains
-                // synchronous: `lineBuffer` and `lastFlush` belong to the
-                // reader queue, and deferring their reset would let the next
-                // callback re-read lines this flush already claimed. So the
-                // lines are taken here, and only the UI write is hopped.
-                //
-                // The bounds check moves inside the hop with the access it
-                // guards — checking on the reader queue and using the value on
-                // the main actor would be checking a snapshot that could have
-                // changed by the time it is used.
-                let flushLines: () -> Void = { [weak self] in
-                    guard let self, !lineBuffer.isEmpty else { return }
-                    let joined = lineBuffer.joined(separator: "\n")
-                    lineBuffer.removeAll()
-                    lastFlush = Date()
-                    Task { @MainActor in
-                        guard msgIdx < self.messages.count,
-                              blockIdx < self.messages[msgIdx].blocks.count else { return }
-                        let current = self.messages[msgIdx].blocks[blockIdx].content
-                        var newContent: String
-                        if current.hasSuffix("Executing...") {
-                            newContent = joined
-                        } else {
-                            newContent = current + "\n" + joined
-                        }
-                        if newContent.count > kMaxStreamingDisplayChars {
-                            newContent = "…[output truncated]…\n" + String(newContent.suffix(kMaxStreamingDisplayChars))
-                        }
-                        self.messages[msgIdx].blocks[blockIdx].content = newContent
-                        self.scrollToBottomSignal.send()
-                    }
-                }
-                // [T-tool-exec-breadcrumb] Durable, written BEFORE the command
-                // launches. `[ToolLifecycle] COMPLETED` only lands after a tool
-                // returns, so a process killed mid-execution (watchdog SIGKILL,
-                // Jetsam, SIGABRT) left no record of what was running. This line
-                // is on disk (O_SYNC) before executeCommand is entered, so the
-                // last breadcrumb after a kill names the command that was live.
-                // Command is truncated — enough to identify it, not enough to
-                // bloat the file with a large heredoc.
-                #if DEBUG
-                CrashReporter.writeToolBreadcrumb(
-                    "[ToolExec] STARTING shell_execute id=\(tu.id.prefix(20)) sid=\(sessionId?.prefix(8) ?? "nil") timeout=\(timeout)s command=\"\(command.prefix(500))\""
-                )
-                #endif
-                // [FEAT-261108-03] The chat that ran the command owns its
-                // minis-open URLs: the parent for a delegate child (its shell
-                // runs under fsSessionId), so a URL opens where the user reads
-                // that run - never over another chat.
-                let urlOwner = fsSessionId ?? sessionId
-                result = try await executeCommand(command, timeout: timeout) { [weak self] line in
-                    guard let self else { return }
-                    let (cleanedLine, captures) = MinisURLMarker.extractCaptures(from: line)
-                    if !captures.isEmpty {
-                        Task { @MainActor in
-                            for capture in captures {
-                                if let u = URL(string: capture.url),
-                                   MinisOpenURLBroker.isSupportedScheme(u.scheme) {
-                                    MinisOpenURLBroker.shared.offer(u, ownerSessionId: urlOwner, float: capture.float)
-                                }
-                            }
-                        }
-                    }
-                    if cleanedLine.isEmpty && !line.isEmpty { return }
-                    lineBuffer.append(cleanedLine)
-                    if Date().timeIntervalSince(lastFlush) >= 0.2 {
-                        flushLines()
-                    }
-                }
-                flushLines()
-            } catch {
-                result = CommandResult(output: "Error: \(error.localizedDescription)", exitCode: -1)
-            }
-            await AOJITShellStats.end(aojitToken, command: command, exitCode: result.exitCode)
-            // [T-tool-exec-breadcrumb] Pair for the STARTING line above. The
-            // existing `[ToolLifecycle] COMPLETED` covers every tool, but it
-            // travels the droppable NSLog pipe; this one shares the STARTING
-            // line's durable file so a STARTING with no matching FINISHED is
-            // unambiguous evidence that the process died inside this command.
-            #if DEBUG
-            CrashReporter.writeToolBreadcrumb(
-                "[ToolExec] FINISHED shell_execute id=\(tu.id.prefix(20)) exit=\(result.exitCode)"
-            )
-            #endif
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                let existingContent = messages[msgIdx].blocks[blockIdx].content
-                let hasStreamedContent = !existingContent.isEmpty
-                    && !existingContent.hasSuffix("Executing...")
-                if !hasStreamedContent {
-                    let (cleaned, captures) = MinisURLMarker.extractCaptures(from: result.output)
-                    for capture in captures {
-                        if let u = URL(string: capture.url),
-                           MinisOpenURLBroker.isSupportedScheme(u.scheme) {
-                            MinisOpenURLBroker.shared.offer(u, ownerSessionId: fsSessionId ?? sessionId,
-                                                            float: capture.float)
-                        }
-                    }
-                    let resultTrimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !resultTrimmed.isEmpty {
-                        messages[msgIdx].blocks[blockIdx].content = resultTrimmed
-                    }
-                }
-            }
-            if commandCancelledByUser {
-                // NOTE: don't reset commandCancelledByUser here under
-                // concurrent execution — sibling shell tasks still need
-                // the signal to abort their own delay loops. The outer
-                // dispatcher resets it once per batch.
-                toolOutput = toolCancelReminder + "\n" + result.output
-                cancelledHere = true
-            } else {
-                toolOutput = result.output
-            }
-            toolSuccess = result.exitCode == 0
-
-            // Scan for new/modified files under /var/minis/
-            let postSnapStart = CFAbsoluteTimeGetCurrent()
-            var postSnapshot = MinisFileSnapshot()
-            if let snapHostBase {
-                // A scope the first snapshot did not finish is not rescanned:
-                // without a complete "before" it cannot say what is new.
-                let postScopes = preSnapshot.mountScopes.filter { !preSnapshot.incompleteScopes.contains($0) }
-                postSnapshot = await Self.takeMinisSnapshot(hostBase: snapHostBase, scopes: postScopes, resolveScopes: false)
-            }
-            ctLogger.info("[SnapPerf] post files=\(postSnapshot.files.count) ms=\(Int((CFAbsoluteTimeGetCurrent() - postSnapStart) * 1000)) scanOnMain=\(postSnapshot.scannedOnMain) incomplete=\(postSnapshot.incompleteScopes.sorted())")
-            let incompleteScopes = preSnapshot.incompleteScopes.union(postSnapshot.incompleteScopes)
-            let mountsPrefix = Self.minisMountsLinuxDir + "/"
-            let newOrModified = postSnapshot.files.filter { key, date in
-                let unsure = incompleteScopes.contains { scope in
-                    scope.isEmpty ? !key.hasPrefix(mountsPrefix) : (key == scope || key.hasPrefix(scope + "/"))
-                }
-                guard !unsure else { return false }
-                return preSnapshot.files[key] == nil || preSnapshot.files[key]! < date
-            }
-            if !newOrModified.isEmpty {
-                for (path, _) in newOrModified where !path.hasPrefix(mountsPrefix) {
-                    // Mounted folders are bound into the guest, not stored in
-                    // fakefs: no meta.db rows for them, and no stat here.
-                    var isDir: ObjCBool = false
-                    if let hostURL = resolveHostPath(path) {
-                        FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
-                    }
-                    ensureParentDirsInMetaDB(for: path)
-                    ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
-                }
-                toolOutput += "\n\n[minis] New/modified files:"
-                for path in newOrModified.keys.sorted() {
-                    if let url = linuxPathToMinisURL(path) {
-                        toolOutput += "\n  \(url)"
-                    }
-                }
-            }
-            if !incompleteScopes.isEmpty {
-                // [GH #460] Tell the model the list may be short.
-                let what = incompleteScopes.contains("") ? "/var/minis" : incompleteScopes.sorted().joined(separator: ", ")
-                toolOutput += "\n\n[minis] The file scan of \(what) did not finish within \(Int(Self.minisSnapshotBudget))s (slow folder or network disk), so new files there may be missing from this result."
-            }
-
-            let (redactedOut, redactHits) = EnvVarRedactor.redactIfEnabled(toolOutput)
-            if redactHits > 0 {
-                ctLogger.info("[EnvVarRedact] shell_execute: masked \(redactHits) env-var value(s) in tool result")
-            }
-            toolOutput = redactedOut
-            // [T-netmount-p2] A shell command only sees an errno; say which
-            // network disk failed and why (design §9-3).
-            if let hint = Self.networkMountShellHint(toolOutput) {
-                toolOutput += "\n\n" + hint
-            }
-
-        case "file_read":
-            let fileResult: FileToolResult
-            do {
-                fileResult = try await executeFileRead(from: argsJson)
-            } catch {
-                fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
-            }
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = fileResult.output
-            }
-            toolOutput = fileResult.output
-            toolSuccess = fileResult.success
-            if fileResult.success,
-               let data = argsJson.data(using: .utf8),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let readPath = dict["path"] as? String,
-               let skillId = SkillStore.shared.skillIdFromPath(readPath) {
-                await MainActor.run { SkillStore.shared.recordSkillUse(skillId) }
-            }
-
-        case "file_write":
-            let fileResult: FileToolResult
-            do {
-                fileResult = try await executeFileWrite(from: argsJson)
-            } catch {
-                fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
-            }
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = fileResult.output
-            }
-            toolOutput = fileResult.output
-            toolSuccess = fileResult.success
-            if fileResult.success,
-               let data = argsJson.data(using: .utf8),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let writtenPath = dict["path"] as? String,
-               writtenPath.contains("/skills/") && writtenPath.hasSuffix("SKILL.md") {
-                await MainActor.run { SkillStore.shared.reload() }
-            }
-
-        case "file_edit":
-            let fileResult: FileToolResult
-            do {
-                fileResult = try await executeFileEdit(from: argsJson)
-            } catch {
-                fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
-            }
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = fileResult.output
-            }
-            toolOutput = fileResult.output
-            toolSuccess = fileResult.success
-            if fileResult.success,
-               let data = argsJson.data(using: .utf8),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let editedPath = dict["path"] as? String,
-               editedPath.contains("/skills/") && editedPath.hasSuffix("SKILL.md") {
-                await MainActor.run { SkillStore.shared.reload() }
-            }
-
-        case "browser_use":
-            // [T-tools-master-switch] Not in the schema when off; a request
-            // built before the switch flipped can still name it.
-            guard AgentToolSwitch.isToolEnabled(tu.name) else {
-                toolOutput = Self.toolsDisabledMessage
-                toolSuccess = false
-                break
-            }
-            var browserResult: BrowserActionResult
-            if let input = BrowserActionInput.parse(from: argsJson) {
-                do {
-                    browserResult = try await browserTabPool.execute(action: input, owner: sessionId)
-                } catch {
-                    browserResult = .error(error.localizedDescription)
-                }
-            } else {
-                browserResult = .error("Invalid browser_use input. Required: 'action' parameter.")
-            }
-
-            if browserTakeoverActive {
-                if let freshResult = await waitForMidActionTakeover() {
-                    let originalText = browserResult.text
-                    let takeoverNote = "\n[Browser takeover] User manually operated the browser. Screenshot updated."
-                    browserResult = BrowserActionResult(
-                        text: originalText + takeoverNote,
-                        success: browserResult.success,
-                        base64Image: freshResult.base64Image,
-                        imageFilePath: freshResult.imageFilePath,
-                        pageURL: freshResult.pageURL ?? browserResult.pageURL
-                    )
-                }
-            }
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = browserResult.text
-                messages[msgIdx].blocks[blockIdx].imageFilePath = browserResult.imageFilePath
-                if let pageURL = browserResult.pageURL {
-                    messages[msgIdx].blocks[blockIdx].browserURL = pageURL
-                }
-            }
-            toolOutput = browserResult.text
-            toolSuccess = browserResult.success
-            toolPageURL = browserResult.pageURL
-            if let b64 = browserResult.base64Image, let data = Data(base64Encoded: b64) {
-                let inference = Self.browserUseInferenceImage(data)
-                toolImageData = inference.data
-                toolImageMimeType = inference.mimeType
-
-                let linuxPath = Self.writeBrowserScreenshotCopy(data, sessionId: sessionId)
-                toolImageLinuxPath = linuxPath
-
-                if let minisURL = linuxPathToMinisURL(linuxPath) {
-                    toolOutput += "\nminis_url: \(minisURL)"
-                }
-            }
-
-            if let fetchData = browserResult.fetchedFileData,
-               let fetchName = browserResult.fetchedFileName {
-                let sid = sessionId ?? "unknown"
-                let persistDir = Self.minisBrowserPersistentDir(for: sid)
-                try? FileManager.default.createDirectory(at: persistDir, withIntermediateDirectories: true)
-                let persistPath = persistDir.appendingPathComponent(fetchName)
-                try? fetchData.write(to: persistPath)
-
-                let linuxPath = "\(Self.minisBrowserLinuxDir)/\(fetchName)"
-                if let minisURL = linuxPathToMinisURL(linuxPath) {
-                    toolOutput += "\nminis_url: \(minisURL)"
-                }
-            }
-
-            // [T-browser-download-ux] Surface native WKDownload activity in the
-            // tool result so the agent KNOWS a page interaction triggered a
-            // download and doesn't re-download the same file via shell
-            // curl/wget. WebKit's decideDestination callback can land a beat
-            // after the action resolves (navigation-turned-download resumes
-            // the continuation first), so if a download is in flight but not
-            // yet registered, wait briefly for the filename to be known.
-            if let sid = sessionId {
-                var downloadReport = BrowserDownloadCenter.shared.agentReport(for: sid)
-                if downloadReport == nil,
-                   browserTabPool.activeManager?.hasInflightDownloads == true {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    downloadReport = BrowserDownloadCenter.shared.agentReport(for: sid)
-                        ?? "[browser_downloads] This action triggered a native browser file "
-                         + "download that is still starting (filename not yet resolved). It will "
-                         + "be saved into /var/minis/workspace/ — do NOT re-download it with "
-                         + "curl/wget; check the workspace or the next browser_use result instead."
-                }
-                if let downloadReport {
-                    toolOutput += "\n\n" + downloadReport
-                }
-            }
-
-        case "read_image":
-            let pathArg = toolArgs["path"] as? String ?? ""
-            // [T-netmount-p2] A network file is fetched into a local copy
-            // first; its directory in the rootfs is an empty mount point.
-            var networkImageError: String?
-            let resolvedURL: URL?
-            if case .remote(let entry, let inner) = Self.networkRoute(forToolPath: pathArg) {
-                let copy = await Self.localCopyOfNetworkFile(entry, path: inner, toolPath: pathArg)
-                resolvedURL = copy.url
-                networkImageError = copy.error
-            } else {
-                resolvedURL = await resolveMinisPath(pathArg)
-            }
-            ctLogger.info("[read_image] pathArg=\(pathArg) resolvedURL=\(resolvedURL?.path ?? "nil") exists=\(resolvedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)")
-            if let resolvedURL {
-                let dataOK = (try? Data(contentsOf: resolvedURL)) != nil
-                let uiOK = (try? Data(contentsOf: resolvedURL)).flatMap { PlatformImage(data: $0) } != nil
-                ctLogger.info("[read_image] dataReadable=\(dataOK) uiImageDecodable=\(uiOK) fileSize=\((try? FileManager.default.attributesOfItem(atPath: resolvedURL.path)[.size]) ?? "?")")
-            }
-
-            if let fileURL = resolvedURL,
-               let fileData = try? Data(contentsOf: fileURL),
-               let uiImage = PlatformImage(data: fileData) {
-                let originalSize = fileData.count
-                let inference = Self.readImageInference(fileData: fileData, image: uiImage)
-                let originalW = inference.originalW
-                let originalH = inference.originalH
-                let inferenceData = inference.data
-                let resizedW = inference.resizedW
-                let resizedH = inference.resizedH
-
-                if pathArg.hasPrefix("/var/minis/") {
-                    toolImageLinuxPath = pathArg
-                } else if pathArg.hasPrefix("minis://") {
-                    let tail = String(pathArg.dropFirst("minis://".count))
-                    if !tail.isEmpty {
-                        toolImageLinuxPath = "/var/minis/\(tail)"
-                    }
-                }
-
-                var meta = "Image loaded successfully."
-                meta += "\nPath: \(pathArg)"
-                meta += "\nOriginal: \(originalW)x\(originalH), \(formatBytes(originalSize))"
-                if resizedW != originalW || resizedH != originalH {
-                    meta += "\nResized for analysis: \(resizedW)x\(resizedH)"
-                }
-                meta += "\nMIME: \(inference.mimeType)"
-
-                // [T-ios-vision-group #182] Two ways to answer this call.
-                //
-                // Native-vision models keep the original behaviour exactly:
-                // attach the pixels and let the model look at them.
-                //
-                // A model WITHOUT native vision only reaches this line because a
-                // Vision Group is configured (that's the tool-exposure gate), so
-                // hand the bytes to that group and return its DESCRIPTION as
-                // text. Crucially we then leave `toolImageData` nil: attaching
-                // pixels a text-only model can't decode is what the providers
-                // silently drop today, and on the OpenAI Chat Completions path
-                // they'd be dropped without even a placeholder.
-                // [T-ios-vision-group-t264 #182] Optional caller-supplied question
-                // about the image. Only load-bearing on the vision-group branch —
-                // there it steers the describing model, which is the host model's
-                // only way to follow up on a detail it cannot look at itself.
-                let visionPrompt = (toolArgs["prompt"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                // [T-ios-vision-branch-mismatch #182] MUST be the same source the
-                // registration used — see `activeModelHasNativeVision`. Reading
-                // `selectedModel` here (while the request is built from
-                // resolveCurrentEntry) is what made a text-only model fall into
-                // the native pixel branch and get metadata instead of a
-                // description.
-                let nativeVision = self.activeModelHasNativeVision
-                if nativeVision {
-                    toolImageData = inferenceData
-                    toolImageMimeType = inference.mimeType
-                    // Native models see the pixels, so the prompt isn't needed to
-                    // direct anything — but echo it so the transcript shows what
-                    // the model was looking for. Image data is untouched.
-                    if let p = visionPrompt, !p.isEmpty {
-                        toolOutput = meta + "\nRequested focus: \(p)"
-                    } else {
-                        toolOutput = meta
-                    }
-                    toolSuccess = true
-                } else {
-                    do {
-                        // [T-ios-vision-group-attribution #182] Name the model
-                        // that is currently reading, live. Previously the card
-                        // just said "Reading image <path>…" for however many
-                        // seconds the call took, so the user could not tell
-                        // which member of the group was working — nor see a
-                        // fallback happen. `onAttempt` fires before each
-                        // candidate, so a switch is visible as it occurs.
-                        let groupLabel = VisionGroupResolver.groupName()
-                        let pathForUI = pathArg
-                        let outcome = try await VisionGroupResolver.describe(
-                            imageData: inferenceData,
-                            mimeType: "image/jpeg",
-                            customPrompt: visionPrompt,
-                            seed: abs(tu.id.hashValue),
-                            onAttempt: { [weak self] attempt in
-                                guard let self,
-                                      msgIdx < self.messages.count,
-                                      blockIdx < self.messages[msgIdx].blocks.count else { return }
-                                let via = groupLabel.map { " (\($0))" } ?? ""
-                                let retry = attempt.index > 1
-                                    ? " — attempt \(attempt.index)/\(attempt.total)" : ""
-                                self.messages[msgIdx].blocks[blockIdx].content =
-                                    "Reading image \(pathForUI) via \(attempt.modelName)\(via)\(retry)…"
-                            }
-                        )
-                        let framed = VisionGroupResolver.framedDescription(
-                            outcome,
-                            groupName: groupLabel,
-                            question: visionPrompt
-                        )
-                        toolOutput = meta + "\n\n" + framed
-                        toolSuccess = true
-                        ctLogger.info("[read_image] vision-group described image (\(outcome.description.count) chars) via \(outcome.modelName), priorFailures=\(outcome.priorFailures.count)")
-                    } catch {
-                        // Deliberately a SUCCESSFUL result carrying failure text:
-                        // an errored tool result tends to make models retry in a
-                        // loop, whereas this lets the model tell the user plainly.
-                        let reason = (error as? VisionGroupResolver.VisionError)?.errorDescription
-                            ?? error.localizedDescription
-                        toolOutput = meta + "\n\n" + VisionGroupResolver.failureText(reason)
-                        toolSuccess = true
-                        ctLogger.error("[read_image] vision-group describe FAILED: \(reason)")
-                    }
-                }
-
-                // The on-screen tool block shows the image itself in BOTH
-                // branches — the user can always see what was read, regardless
-                // of what the model received.
-                if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                    messages[msgIdx].blocks[blockIdx].imageFilePath = fileURL.path
-                    messages[msgIdx].blocks[blockIdx].content = toolOutput
-                }
-            } else {
-                ctLogger.error("[read_image] FAILED pathArg=\(pathArg) resolvedURL=\(resolvedURL?.path ?? "nil")")
-                // [T-readimage-fail-visible] Say WHICH failure it was. The
-                // single "Could not read image … Verify the path exists"
-                // text sent models off guessing (caches, delays) when the
-                // file simply did not exist yet.
-                let fileSize: Int? = resolvedURL.flatMap {
-                    (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size]) as? Int
-                }
-                toolOutput = networkImageError ?? Self.readImageFailureText(pathArg: pathArg,
-                                                                           resolved: resolvedURL != nil,
-                                                                           fileSize: fileSize)
-                toolSuccess = false
-                // The live card and the detail sheet render the block's
-                // `content`, which still held the "Reading image <path>…"
-                // progress line - so a failure showed no reason at all.
-                if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                    messages[msgIdx].blocks[blockIdx].content = toolOutput
-                }
-            }
-
-        case "memory_write":
-            let memResult = executeMemoryWrite(from: argsJson)
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = memResult.output
-            }
-            toolOutput = memResult.output
-            toolSuccess = memResult.success
-
-        case "memory_get":
-            let memResult = executeMemoryGet(from: argsJson)
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].content = memResult.output
-            }
-            toolOutput = memResult.output
-            toolSuccess = memResult.success
-
         case UserAskTool.name:
             // [T-user-ask] Waits for the user: card in the chat, a notification
             // with answer actions when backgrounded, wall-clock timeout (none in
@@ -1165,6 +588,7 @@ extension AIChatViewModel {
         default:
             toolOutput = "Error: Unknown tool '\(tu.name)'"
             toolSuccess = false
+        }
         }
         } catch is CancellationError {
             let cancelContent = toolCancelReminder
@@ -1565,3 +989,753 @@ enum BatchToolOrder {
     }
 }
 // END BatchToolOrder
+
+
+// MARK: - [P1-tool-registry] Builtin tool handlers
+//
+// The 8 static builtin tool case bodies, moved verbatim out of
+// executeSingleToolUse's switch and dispatched through ToolRegistry (see
+// BuiltinTools.swift). Behavior-preserving: same code, same [T-*]/[FIX-*]
+// comments, same direct writes to messages[msgIdx].blocks[blockIdx]; the
+// `break` early exits became tuple returns, and the image/cancel side
+// channel the post-switch construction consumes is returned in the tuple.
+extension AIChatViewModel {
+    func handleShellExecute(_ req: ToolExecRequest) async throws -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let (command, timeout, delay) = parseToolInput(from: argsJson)
+
+        if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ctLogger.warning("[ToolArgsProbe] shell_execute called with empty command — argsJson=<<<\(argsJson)>>>")
+            toolOutput = "Error: Missing required 'command' parameter. Please call shell_execute again with a non-empty `command` field."
+            toolSuccess = false
+            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                messages[msgIdx].blocks[blockIdx].content = toolOutput
+            }
+            return (toolOutput, toolSuccess, nil, nil, nil, nil, false)
+        }
+
+        // Offload permission check.
+        ctLogger.info("[OffloadPerm] shell command: \(command)")
+        if let offloadCmd = OffloadPermissionManager.extractOffloadCommand(from: command) {
+            ctLogger.info("[OffloadPerm] matched offload: \(offloadCmd), level: \(OffloadPermissionManager.shared.permissionLevel(for: offloadCmd).rawValue)")
+            let permResult = await OffloadPermissionManager.shared.checkPermission(
+                for: offloadCmd, sessionId: self.sessionId, fullCommand: command
+            )
+            if case .denied(let msg) = permResult {
+                ctLogger.info("[OffloadPerm] DENIED: \(offloadCmd)")
+                toolOutput = msg
+                toolSuccess = false
+                if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                    messages[msgIdx].blocks[blockIdx].content = msg
+                }
+                return (toolOutput, toolSuccess, nil, nil, nil, nil, false)
+            }
+            ctLogger.info("[OffloadPerm] ALLOWED: \(offloadCmd)")
+        } else {
+            ctLogger.info("[OffloadPerm] no offload match for first token")
+        }
+
+        // Delay execution.
+        if delay > 0 {
+            toolDelayWaitCount += 1
+            defer { toolDelayWaitCount -= 1 }
+            // [T-delay-stop-latency] The stop button during the countdown
+            // sets `commandCancelledByUser` (stopCurrentCommand guards on
+            // `toolDelayWaitActive`), but the old loop only re-checked that
+            // flag once per whole second and then slept a FULL second — a
+            // tap landing just after a check waited up to ~1s before the
+            // next check, which read as "stop does nothing" during the
+            // delay phase (the user report). Poll on a short tick instead so
+            // both the button flag AND Task cancellation are honored within
+            // ~100ms, while the visible countdown still refreshes once per
+            // whole second.
+            let totalSeconds = Int(delay)
+            let tickNanos: UInt64 = 100_000_000 // 100ms
+            let ticksPerSecond = 10
+            var lastShownRemaining = -1
+            for tick in 0..<(totalSeconds * ticksPerSecond) {
+                if commandCancelledByUser || Task.isCancelled {
+                    throw CancellationError()
+                }
+                let remaining = totalSeconds - (tick / ticksPerSecond)
+                if remaining != lastShownRemaining,
+                   msgIdx < self.messages.count, blockIdx < self.messages[msgIdx].blocks.count {
+                    lastShownRemaining = remaining
+                    let mm = remaining / 60
+                    let ss = remaining % 60
+                    let countdown = mm > 0 ? String(format: "%d:%02d", mm, ss) : "\(ss)s"
+                    self.messages[msgIdx].blocks[blockIdx].content = "⏳ Waiting \(countdown) before executing..."
+                    self.scrollToBottomSignal.send()
+                }
+                try await Task.sleep(nanoseconds: tickNanos)
+            }
+            // Final cancellation check after the last tick so a tap in the
+            // final 100ms window still aborts before we launch the process.
+            if commandCancelledByUser || Task.isCancelled {
+                throw CancellationError()
+            }
+        }
+
+        // [T-aojit-shell-stats] Counters before the command; the [AOJIT]
+        // log line after it reports what this command compiled and how
+        // much of it came from AOT images.
+        let aojitToken = await AOJITShellStats.begin()
+        // [SnapPerf] (#460) Wall time of the /var/minis snapshots around
+        // each shell command. They run off the main thread, bounded by
+        // minisSnapshotBudget, and touch only the mounts the command names.
+        let snapHostBase = resolveHostPath(Self.minisLinuxBaseDir)
+        let snapScopes = snapHostBase.map { Self.mountScanScopes(command: command, hostBase: $0) } ?? []
+        let preSnapStart = CFAbsoluteTimeGetCurrent()
+        var preSnapshot = MinisFileSnapshot()
+        if let snapHostBase {
+            preSnapshot = await Self.takeMinisSnapshot(hostBase: snapHostBase, scopes: snapScopes, resolveScopes: true)
+        }
+        ctLogger.info("[SnapPerf] pre files=\(preSnapshot.files.count) ms=\(Int((CFAbsoluteTimeGetCurrent() - preSnapStart) * 1000)) scanOnMain=\(preSnapshot.scannedOnMain) mounts=\(preSnapshot.mountScopes) incomplete=\(preSnapshot.incompleteScopes.sorted())")
+        let result: CommandResult
+        do {
+            var lineBuffer: [String] = []
+            var lastFlush = Date.distantPast
+            let kMaxStreamingDisplayChars = 30_000
+            // [T-ios-flushlines-mainactor] Hop to the main actor before
+            // touching `messages`.
+            //
+            // This closure runs on ISHShellExecutor's reader queue (it is
+            // `executeCommand`'s per-line callback), but `messages` is
+            // @Published on a @MainActor view model and
+            // `scrollToBottomSignal` drives UI. Writing both from a
+            // background queue is a data race on SwiftUI state — the kind
+            // that corrupts the view graph rather than failing cleanly.
+            //
+            // The buffer drain stays OUTSIDE the hop and remains
+            // synchronous: `lineBuffer` and `lastFlush` belong to the
+            // reader queue, and deferring their reset would let the next
+            // callback re-read lines this flush already claimed. So the
+            // lines are taken here, and only the UI write is hopped.
+            //
+            // The bounds check moves inside the hop with the access it
+            // guards — checking on the reader queue and using the value on
+            // the main actor would be checking a snapshot that could have
+            // changed by the time it is used.
+            let flushLines: () -> Void = { [weak self] in
+                guard let self, !lineBuffer.isEmpty else { return }
+                let joined = lineBuffer.joined(separator: "\n")
+                lineBuffer.removeAll()
+                lastFlush = Date()
+                Task { @MainActor in
+                    guard msgIdx < self.messages.count,
+                          blockIdx < self.messages[msgIdx].blocks.count else { return }
+                    let current = self.messages[msgIdx].blocks[blockIdx].content
+                    var newContent: String
+                    if current.hasSuffix("Executing...") {
+                        newContent = joined
+                    } else {
+                        newContent = current + "\n" + joined
+                    }
+                    if newContent.count > kMaxStreamingDisplayChars {
+                        newContent = "…[output truncated]…\n" + String(newContent.suffix(kMaxStreamingDisplayChars))
+                    }
+                    self.messages[msgIdx].blocks[blockIdx].content = newContent
+                    self.scrollToBottomSignal.send()
+                }
+            }
+            // [T-tool-exec-breadcrumb] Durable, written BEFORE the command
+            // launches. `[ToolLifecycle] COMPLETED` only lands after a tool
+            // returns, so a process killed mid-execution (watchdog SIGKILL,
+            // Jetsam, SIGABRT) left no record of what was running. This line
+            // is on disk (O_SYNC) before executeCommand is entered, so the
+            // last breadcrumb after a kill names the command that was live.
+            // Command is truncated — enough to identify it, not enough to
+            // bloat the file with a large heredoc.
+            #if DEBUG
+            CrashReporter.writeToolBreadcrumb(
+                "[ToolExec] STARTING shell_execute id=\(tu.id.prefix(20)) sid=\(sessionId?.prefix(8) ?? "nil") timeout=\(timeout)s command=\"\(command.prefix(500))\""
+            )
+            #endif
+            // [FEAT-261108-03] The chat that ran the command owns its
+            // minis-open URLs: the parent for a delegate child (its shell
+            // runs under fsSessionId), so a URL opens where the user reads
+            // that run - never over another chat.
+            let urlOwner = fsSessionId ?? sessionId
+            result = try await executeCommand(command, timeout: timeout) { [weak self] line in
+                guard let self else { return }
+                let (cleanedLine, captures) = MinisURLMarker.extractCaptures(from: line)
+                if !captures.isEmpty {
+                    Task { @MainActor in
+                        for capture in captures {
+                            if let u = URL(string: capture.url),
+                               MinisOpenURLBroker.isSupportedScheme(u.scheme) {
+                                MinisOpenURLBroker.shared.offer(u, ownerSessionId: urlOwner, float: capture.float)
+                            }
+                        }
+                    }
+                }
+                if cleanedLine.isEmpty && !line.isEmpty { return }
+                lineBuffer.append(cleanedLine)
+                if Date().timeIntervalSince(lastFlush) >= 0.2 {
+                    flushLines()
+                }
+            }
+            flushLines()
+        } catch {
+            result = CommandResult(output: "Error: \(error.localizedDescription)", exitCode: -1)
+        }
+        await AOJITShellStats.end(aojitToken, command: command, exitCode: result.exitCode)
+        // [T-tool-exec-breadcrumb] Pair for the STARTING line above. The
+        // existing `[ToolLifecycle] COMPLETED` covers every tool, but it
+        // travels the droppable NSLog pipe; this one shares the STARTING
+        // line's durable file so a STARTING with no matching FINISHED is
+        // unambiguous evidence that the process died inside this command.
+        #if DEBUG
+        CrashReporter.writeToolBreadcrumb(
+            "[ToolExec] FINISHED shell_execute id=\(tu.id.prefix(20)) exit=\(result.exitCode)"
+        )
+        #endif
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            let existingContent = messages[msgIdx].blocks[blockIdx].content
+            let hasStreamedContent = !existingContent.isEmpty
+                && !existingContent.hasSuffix("Executing...")
+            if !hasStreamedContent {
+                let (cleaned, captures) = MinisURLMarker.extractCaptures(from: result.output)
+                for capture in captures {
+                    if let u = URL(string: capture.url),
+                       MinisOpenURLBroker.isSupportedScheme(u.scheme) {
+                        MinisOpenURLBroker.shared.offer(u, ownerSessionId: fsSessionId ?? sessionId,
+                                                        float: capture.float)
+                    }
+                }
+                let resultTrimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !resultTrimmed.isEmpty {
+                    messages[msgIdx].blocks[blockIdx].content = resultTrimmed
+                }
+            }
+        }
+        if commandCancelledByUser {
+            // NOTE: don't reset commandCancelledByUser here under
+            // concurrent execution — sibling shell tasks still need
+            // the signal to abort their own delay loops. The outer
+            // dispatcher resets it once per batch.
+            toolOutput = toolCancelReminder + "\n" + result.output
+            cancelledHere = true
+        } else {
+            toolOutput = result.output
+        }
+        toolSuccess = result.exitCode == 0
+
+        // Scan for new/modified files under /var/minis/
+        let postSnapStart = CFAbsoluteTimeGetCurrent()
+        var postSnapshot = MinisFileSnapshot()
+        if let snapHostBase {
+            // A scope the first snapshot did not finish is not rescanned:
+            // without a complete "before" it cannot say what is new.
+            let postScopes = preSnapshot.mountScopes.filter { !preSnapshot.incompleteScopes.contains($0) }
+            postSnapshot = await Self.takeMinisSnapshot(hostBase: snapHostBase, scopes: postScopes, resolveScopes: false)
+        }
+        ctLogger.info("[SnapPerf] post files=\(postSnapshot.files.count) ms=\(Int((CFAbsoluteTimeGetCurrent() - postSnapStart) * 1000)) scanOnMain=\(postSnapshot.scannedOnMain) incomplete=\(postSnapshot.incompleteScopes.sorted())")
+        let incompleteScopes = preSnapshot.incompleteScopes.union(postSnapshot.incompleteScopes)
+        let mountsPrefix = Self.minisMountsLinuxDir + "/"
+        let newOrModified = postSnapshot.files.filter { key, date in
+            let unsure = incompleteScopes.contains { scope in
+                scope.isEmpty ? !key.hasPrefix(mountsPrefix) : (key == scope || key.hasPrefix(scope + "/"))
+            }
+            guard !unsure else { return false }
+            return preSnapshot.files[key] == nil || preSnapshot.files[key]! < date
+        }
+        if !newOrModified.isEmpty {
+            for (path, _) in newOrModified where !path.hasPrefix(mountsPrefix) {
+                // Mounted folders are bound into the guest, not stored in
+                // fakefs: no meta.db rows for them, and no stat here.
+                var isDir: ObjCBool = false
+                if let hostURL = resolveHostPath(path) {
+                    FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
+                }
+                ensureParentDirsInMetaDB(for: path)
+                ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
+            }
+            toolOutput += "\n\n[minis] New/modified files:"
+            for path in newOrModified.keys.sorted() {
+                if let url = linuxPathToMinisURL(path) {
+                    toolOutput += "\n  \(url)"
+                }
+            }
+        }
+        if !incompleteScopes.isEmpty {
+            // [GH #460] Tell the model the list may be short.
+            let what = incompleteScopes.contains("") ? "/var/minis" : incompleteScopes.sorted().joined(separator: ", ")
+            toolOutput += "\n\n[minis] The file scan of \(what) did not finish within \(Int(Self.minisSnapshotBudget))s (slow folder or network disk), so new files there may be missing from this result."
+        }
+
+        let (redactedOut, redactHits) = EnvVarRedactor.redactIfEnabled(toolOutput)
+        if redactHits > 0 {
+            ctLogger.info("[EnvVarRedact] shell_execute: masked \(redactHits) env-var value(s) in tool result")
+        }
+        toolOutput = redactedOut
+        // [T-netmount-p2] A shell command only sees an errno; say which
+        // network disk failed and why (design §9-3).
+        if let hint = Self.networkMountShellHint(toolOutput) {
+            toolOutput += "\n\n" + hint
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleFileRead(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let fileResult: FileToolResult
+        do {
+            fileResult = try await executeFileRead(from: argsJson)
+        } catch {
+            fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
+        }
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = fileResult.output
+        }
+        toolOutput = fileResult.output
+        toolSuccess = fileResult.success
+        if fileResult.success,
+           let data = argsJson.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let readPath = dict["path"] as? String,
+           let skillId = SkillStore.shared.skillIdFromPath(readPath) {
+            await MainActor.run { SkillStore.shared.recordSkillUse(skillId) }
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleFileWrite(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let fileResult: FileToolResult
+        do {
+            fileResult = try await executeFileWrite(from: argsJson)
+        } catch {
+            fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
+        }
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = fileResult.output
+        }
+        toolOutput = fileResult.output
+        toolSuccess = fileResult.success
+        if fileResult.success,
+           let data = argsJson.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let writtenPath = dict["path"] as? String,
+           writtenPath.contains("/skills/") && writtenPath.hasSuffix("SKILL.md") {
+            await MainActor.run { SkillStore.shared.reload() }
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleFileEdit(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let fileResult: FileToolResult
+        do {
+            fileResult = try await executeFileEdit(from: argsJson)
+        } catch {
+            fileResult = FileToolResult(output: "Error: \(error.localizedDescription)", success: false)
+        }
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = fileResult.output
+        }
+        toolOutput = fileResult.output
+        toolSuccess = fileResult.success
+        if fileResult.success,
+           let data = argsJson.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let editedPath = dict["path"] as? String,
+           editedPath.contains("/skills/") && editedPath.hasSuffix("SKILL.md") {
+            await MainActor.run { SkillStore.shared.reload() }
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleBrowserUse(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        // [T-tools-master-switch] Not in the schema when off; a request
+        // built before the switch flipped can still name it.
+        guard AgentToolSwitch.isToolEnabled(tu.name) else {
+            toolOutput = Self.toolsDisabledMessage
+            toolSuccess = false
+            return (toolOutput, toolSuccess, nil, nil, nil, nil, false)
+        }
+        var browserResult: BrowserActionResult
+        if let input = BrowserActionInput.parse(from: argsJson) {
+            do {
+                browserResult = try await browserTabPool.execute(action: input, owner: sessionId)
+            } catch {
+                browserResult = .error(error.localizedDescription)
+            }
+        } else {
+            browserResult = .error("Invalid browser_use input. Required: 'action' parameter.")
+        }
+
+        if browserTakeoverActive {
+            if let freshResult = await waitForMidActionTakeover() {
+                let originalText = browserResult.text
+                let takeoverNote = "\n[Browser takeover] User manually operated the browser. Screenshot updated."
+                browserResult = BrowserActionResult(
+                    text: originalText + takeoverNote,
+                    success: browserResult.success,
+                    base64Image: freshResult.base64Image,
+                    imageFilePath: freshResult.imageFilePath,
+                    pageURL: freshResult.pageURL ?? browserResult.pageURL
+                )
+            }
+        }
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = browserResult.text
+            messages[msgIdx].blocks[blockIdx].imageFilePath = browserResult.imageFilePath
+            if let pageURL = browserResult.pageURL {
+                messages[msgIdx].blocks[blockIdx].browserURL = pageURL
+            }
+        }
+        toolOutput = browserResult.text
+        toolSuccess = browserResult.success
+        toolPageURL = browserResult.pageURL
+        if let b64 = browserResult.base64Image, let data = Data(base64Encoded: b64) {
+            let inference = Self.browserUseInferenceImage(data)
+            toolImageData = inference.data
+            toolImageMimeType = inference.mimeType
+
+            let linuxPath = Self.writeBrowserScreenshotCopy(data, sessionId: sessionId)
+            toolImageLinuxPath = linuxPath
+
+            if let minisURL = linuxPathToMinisURL(linuxPath) {
+                toolOutput += "\nminis_url: \(minisURL)"
+            }
+        }
+
+        if let fetchData = browserResult.fetchedFileData,
+           let fetchName = browserResult.fetchedFileName {
+            let sid = sessionId ?? "unknown"
+            let persistDir = Self.minisBrowserPersistentDir(for: sid)
+            try? FileManager.default.createDirectory(at: persistDir, withIntermediateDirectories: true)
+            let persistPath = persistDir.appendingPathComponent(fetchName)
+            try? fetchData.write(to: persistPath)
+
+            let linuxPath = "\(Self.minisBrowserLinuxDir)/\(fetchName)"
+            if let minisURL = linuxPathToMinisURL(linuxPath) {
+                toolOutput += "\nminis_url: \(minisURL)"
+            }
+        }
+
+        // [T-browser-download-ux] Surface native WKDownload activity in the
+        // tool result so the agent KNOWS a page interaction triggered a
+        // download and doesn't re-download the same file via shell
+        // curl/wget. WebKit's decideDestination callback can land a beat
+        // after the action resolves (navigation-turned-download resumes
+        // the continuation first), so if a download is in flight but not
+        // yet registered, wait briefly for the filename to be known.
+        if let sid = sessionId {
+            var downloadReport = BrowserDownloadCenter.shared.agentReport(for: sid)
+            if downloadReport == nil,
+               browserTabPool.activeManager?.hasInflightDownloads == true {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                downloadReport = BrowserDownloadCenter.shared.agentReport(for: sid)
+                    ?? "[browser_downloads] This action triggered a native browser file "
+                     + "download that is still starting (filename not yet resolved). It will "
+                     + "be saved into /var/minis/workspace/ — do NOT re-download it with "
+                     + "curl/wget; check the workspace or the next browser_use result instead."
+            }
+            if let downloadReport {
+                toolOutput += "\n\n" + downloadReport
+            }
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleReadImage(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let pathArg = toolArgs["path"] as? String ?? ""
+        // [T-netmount-p2] A network file is fetched into a local copy
+        // first; its directory in the rootfs is an empty mount point.
+        var networkImageError: String?
+        let resolvedURL: URL?
+        if case .remote(let entry, let inner) = Self.networkRoute(forToolPath: pathArg) {
+            let copy = await Self.localCopyOfNetworkFile(entry, path: inner, toolPath: pathArg)
+            resolvedURL = copy.url
+            networkImageError = copy.error
+        } else {
+            resolvedURL = await resolveMinisPath(pathArg)
+        }
+        ctLogger.info("[read_image] pathArg=\(pathArg) resolvedURL=\(resolvedURL?.path ?? "nil") exists=\(resolvedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)")
+        if let resolvedURL {
+            let dataOK = (try? Data(contentsOf: resolvedURL)) != nil
+            let uiOK = (try? Data(contentsOf: resolvedURL)).flatMap { PlatformImage(data: $0) } != nil
+            ctLogger.info("[read_image] dataReadable=\(dataOK) uiImageDecodable=\(uiOK) fileSize=\((try? FileManager.default.attributesOfItem(atPath: resolvedURL.path)[.size]) ?? "?")")
+        }
+
+        if let fileURL = resolvedURL,
+           let fileData = try? Data(contentsOf: fileURL),
+           let uiImage = PlatformImage(data: fileData) {
+            let originalSize = fileData.count
+            let inference = Self.readImageInference(fileData: fileData, image: uiImage)
+            let originalW = inference.originalW
+            let originalH = inference.originalH
+            let inferenceData = inference.data
+            let resizedW = inference.resizedW
+            let resizedH = inference.resizedH
+
+            if pathArg.hasPrefix("/var/minis/") {
+                toolImageLinuxPath = pathArg
+            } else if pathArg.hasPrefix("minis://") {
+                let tail = String(pathArg.dropFirst("minis://".count))
+                if !tail.isEmpty {
+                    toolImageLinuxPath = "/var/minis/\(tail)"
+                }
+            }
+
+            var meta = "Image loaded successfully."
+            meta += "\nPath: \(pathArg)"
+            meta += "\nOriginal: \(originalW)x\(originalH), \(formatBytes(originalSize))"
+            if resizedW != originalW || resizedH != originalH {
+                meta += "\nResized for analysis: \(resizedW)x\(resizedH)"
+            }
+            meta += "\nMIME: \(inference.mimeType)"
+
+            // [T-ios-vision-group #182] Two ways to answer this call.
+            //
+            // Native-vision models keep the original behaviour exactly:
+            // attach the pixels and let the model look at them.
+            //
+            // A model WITHOUT native vision only reaches this line because a
+            // Vision Group is configured (that's the tool-exposure gate), so
+            // hand the bytes to that group and return its DESCRIPTION as
+            // text. Crucially we then leave `toolImageData` nil: attaching
+            // pixels a text-only model can't decode is what the providers
+            // silently drop today, and on the OpenAI Chat Completions path
+            // they'd be dropped without even a placeholder.
+            // [T-ios-vision-group-t264 #182] Optional caller-supplied question
+            // about the image. Only load-bearing on the vision-group branch —
+            // there it steers the describing model, which is the host model's
+            // only way to follow up on a detail it cannot look at itself.
+            let visionPrompt = (toolArgs["prompt"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // [T-ios-vision-branch-mismatch #182] MUST be the same source the
+            // registration used — see `activeModelHasNativeVision`. Reading
+            // `selectedModel` here (while the request is built from
+            // resolveCurrentEntry) is what made a text-only model fall into
+            // the native pixel branch and get metadata instead of a
+            // description.
+            let nativeVision = self.activeModelHasNativeVision
+            if nativeVision {
+                toolImageData = inferenceData
+                toolImageMimeType = inference.mimeType
+                // Native models see the pixels, so the prompt isn't needed to
+                // direct anything — but echo it so the transcript shows what
+                // the model was looking for. Image data is untouched.
+                if let p = visionPrompt, !p.isEmpty {
+                    toolOutput = meta + "\nRequested focus: \(p)"
+                } else {
+                    toolOutput = meta
+                }
+                toolSuccess = true
+            } else {
+                do {
+                    // [T-ios-vision-group-attribution #182] Name the model
+                    // that is currently reading, live. Previously the card
+                    // just said "Reading image <path>…" for however many
+                    // seconds the call took, so the user could not tell
+                    // which member of the group was working — nor see a
+                    // fallback happen. `onAttempt` fires before each
+                    // candidate, so a switch is visible as it occurs.
+                    let groupLabel = VisionGroupResolver.groupName()
+                    let pathForUI = pathArg
+                    let outcome = try await VisionGroupResolver.describe(
+                        imageData: inferenceData,
+                        mimeType: "image/jpeg",
+                        customPrompt: visionPrompt,
+                        seed: abs(tu.id.hashValue),
+                        onAttempt: { [weak self] attempt in
+                            guard let self,
+                                  msgIdx < self.messages.count,
+                                  blockIdx < self.messages[msgIdx].blocks.count else { return }
+                            let via = groupLabel.map { " (\($0))" } ?? ""
+                            let retry = attempt.index > 1
+                                ? " — attempt \(attempt.index)/\(attempt.total)" : ""
+                            self.messages[msgIdx].blocks[blockIdx].content =
+                                "Reading image \(pathForUI) via \(attempt.modelName)\(via)\(retry)…"
+                        }
+                    )
+                    let framed = VisionGroupResolver.framedDescription(
+                        outcome,
+                        groupName: groupLabel,
+                        question: visionPrompt
+                    )
+                    toolOutput = meta + "\n\n" + framed
+                    toolSuccess = true
+                    ctLogger.info("[read_image] vision-group described image (\(outcome.description.count) chars) via \(outcome.modelName), priorFailures=\(outcome.priorFailures.count)")
+                } catch {
+                    // Deliberately a SUCCESSFUL result carrying failure text:
+                    // an errored tool result tends to make models retry in a
+                    // loop, whereas this lets the model tell the user plainly.
+                    let reason = (error as? VisionGroupResolver.VisionError)?.errorDescription
+                        ?? error.localizedDescription
+                    toolOutput = meta + "\n\n" + VisionGroupResolver.failureText(reason)
+                    toolSuccess = true
+                    ctLogger.error("[read_image] vision-group describe FAILED: \(reason)")
+                }
+            }
+
+            // The on-screen tool block shows the image itself in BOTH
+            // branches — the user can always see what was read, regardless
+            // of what the model received.
+            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                messages[msgIdx].blocks[blockIdx].imageFilePath = fileURL.path
+                messages[msgIdx].blocks[blockIdx].content = toolOutput
+            }
+        } else {
+            ctLogger.error("[read_image] FAILED pathArg=\(pathArg) resolvedURL=\(resolvedURL?.path ?? "nil")")
+            // [T-readimage-fail-visible] Say WHICH failure it was. The
+            // single "Could not read image … Verify the path exists"
+            // text sent models off guessing (caches, delays) when the
+            // file simply did not exist yet.
+            let fileSize: Int? = resolvedURL.flatMap {
+                (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size]) as? Int
+            }
+            toolOutput = networkImageError ?? Self.readImageFailureText(pathArg: pathArg,
+                                                                       resolved: resolvedURL != nil,
+                                                                       fileSize: fileSize)
+            toolSuccess = false
+            // The live card and the detail sheet render the block's
+            // `content`, which still held the "Reading image <path>…"
+            // progress line - so a failure showed no reason at all.
+            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                messages[msgIdx].blocks[blockIdx].content = toolOutput
+            }
+        }
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleMemoryWrite(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let memResult = executeMemoryWrite(from: argsJson)
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = memResult.output
+        }
+        toolOutput = memResult.output
+        toolSuccess = memResult.success
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+
+    func handleMemoryGet(_ req: ToolExecRequest) async -> BuiltinToolResult {
+        let tu = req.tu
+        let msgIdx = req.msgIdx
+        let tools = req.tools
+        let batchBudget = req.batchBudget
+        let argsJson = req.argsJson
+        let toolArgs = req.toolArgs
+        let blockIdx = tu.blockIdx
+        var toolOutput = ""
+        var toolSuccess = false
+        var toolImageData: Data? = nil
+        var toolImageMimeType: String? = nil
+        var toolImageLinuxPath: String? = nil
+        var toolPageURL: String? = nil
+        var cancelledHere = false
+        let memResult = executeMemoryGet(from: argsJson)
+        if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+            messages[msgIdx].blocks[blockIdx].content = memResult.output
+        }
+        toolOutput = memResult.output
+        toolSuccess = memResult.success
+
+        return (toolOutput, toolSuccess, toolImageData, toolImageMimeType, toolImageLinuxPath, toolPageURL, cancelledHere)
+    }
+}
