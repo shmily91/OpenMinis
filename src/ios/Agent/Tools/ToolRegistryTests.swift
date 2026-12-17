@@ -1,6 +1,5 @@
-// ToolRegistryTests.swift — Linux 单测：swiftc ToolRegistry.swift ToolRegistryTests.swift -o t && ./t
-
-// registry_test.swift — ToolRegistry 契约单测（Linux swiftc 直接跑）
+// ToolRegistryTests.swift — Linux 单测（顶层代码要求 main.swift 文件名）：
+//   cp ToolRegistryTests.swift /tmp/main.swift && swiftc ToolRegistry.swift /tmp/main.swift -o t && ./t
 var failures = 0
 func expect(_ cond: Bool, _ msg: String) {
     if cond { print("ok: \(msg)") } else { failures += 1; print("FAIL: \(msg)") }
@@ -8,7 +7,7 @@ func expect(_ cond: Bool, _ msg: String) {
 
 func runTests() async throws {
     // 1. register then get
-    let r = ToolRegistry<String>()
+    let r = ToolRegistry<String, String, String>()
     let d1 = r.register(name: "a", definition: "defA") { _ in "ran-a" }
     expect(d1 != nil, "register returns disposer")
     expect(r.get("a")?.definition == "defA", "get returns registered definition")

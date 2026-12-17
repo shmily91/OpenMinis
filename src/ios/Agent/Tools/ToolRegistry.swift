@@ -1,22 +1,23 @@
-// ToolRegistry.swift — 可逆工具注册表（dsh ToolRegistry 契约子集，对定义类型泛型）。
-// 纯 Swift 无 import：iOS 侧 T = AgentToolDefinition，Linux 单测用任意类型。
+// ToolRegistry.swift — 可逆工具注册表（dsh ToolRegistry 契约子集，三重泛型：定义/请求/结果）。
+// 纯 Swift 无 import：iOS 侧实例化为 ToolRegistry<AgentToolDefinition, ToolExecRequest, ToolExecOutcome>，
+// Linux 单测用任意哑类型。
 // 契约（对齐 dsh packages/core/tools/src/registry.ts:17-48 的最小子集）：
 //   register 返回精确 disposer；同名冲突拒绝（dsh 抛错，这里返回 nil 软失败）；
 //   get 按名解析；all 按注册序。include/作用域解析留待 P3 插件内核。
 
-struct ToolRegistration<T> {
+struct ToolRegistration<T, Req, Res> {
     let name: String
     let definition: T
-    let execute: (String) async throws -> String
+    let execute: (Req) async throws -> Res
 }
 
-final class ToolRegistry<T> {
+final class ToolRegistry<T, Req, Res> {
     private var order: [String] = []
-    private var tools: [String: ToolRegistration<T>] = [:]
+    private var tools: [String: ToolRegistration<T, Req, Res>] = [:]
 
     /// 注册工具。返回移除该注册的 disposer；名字已被占用时返回 nil 且不覆盖。
     @discardableResult
-    func register(name: String, definition: T, execute: @escaping (String) async throws -> String) -> (() -> Void)? {
+    func register(name: String, definition: T, execute: @escaping (Req) async throws -> Res) -> (() -> Void)? {
         guard tools[name] == nil else { return nil }
         tools[name] = ToolRegistration(name: name, definition: definition, execute: execute)
         order.append(name)
@@ -29,8 +30,8 @@ final class ToolRegistry<T> {
         order.removeAll { $0 == name }
     }
 
-    func get(_ name: String) -> ToolRegistration<T>? { tools[name] }
+    func get(_ name: String) -> ToolRegistration<T, Req, Res>? { tools[name] }
 
     /// 全部注册，按注册顺序。
-    var all: [ToolRegistration<T>] { order.compactMap { tools[$0] } }
+    var all: [ToolRegistration<T, Req, Res>] { order.compactMap { tools[$0] } }
 }
