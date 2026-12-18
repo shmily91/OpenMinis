@@ -25,12 +25,12 @@
 | 手册 | 阶段 | 内容 | 状态 |
 |---|---|---|---|
 | [01-verify-and-commit](how-to/01-verify-and-commit.md) | — | 验证基线并提交 | 可用 |
-| [02-async-waterfall](how-to/02-async-waterfall.md) | P3-b | 内核事件支持异步监听者 | 可用 |
-| [03-approval-queue](how-to/03-approval-queue.md) | P4-b（第一步） | 权限请求从单槽改成队列 | 可用 |
-| 04-permission-event-seam | P4-b（第二步） | 权限检查从 shell 工具里剥到事件缝 | 未写 |
-| 05-system-prompt-composer | P4-c | 系统提示词一处组装 | 未写 |
+| [02-async-waterfall](how-to/02-async-waterfall.md) | P3-b | 内核事件支持异步监听者 | 已执行 |
+| [03-approval-queue](how-to/03-approval-queue.md) | P4-b（第一步） | 权限请求从单槽改成队列 | 已执行 |
+| [04-permission-policy-seam](how-to/04-permission-policy-seam.md) | P4-b（第二步） | 工具策略可注入（默认=权限管理器） | 已执行 |
+| [05-system-prompt-composer](how-to/05-system-prompt-composer.md) | P4-c | 系统提示词一处组装 | 已执行 |
 | 06-tool-web | P5 | 第一个外部插件，适配手机 | 未写 |
-| 07-install-ci-build | — | 把 CI 产物签名装到手机 | 未写 |
+| [07-install-ci-build](how-to/07-install-ci-build.md) | — | 把 CI 产物签名装到手机 | 可用 |
 
 已完成的设计和证据在仓库之外的项目文档里：`PLAN.md`、`CONTRACT.md`、`AUDIT.md`、`TRANSFORM-PLAN.md`。
 
