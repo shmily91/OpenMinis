@@ -1355,6 +1355,25 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// When false, memory_write tool calls are skipped (returns "Memory disabled") in this session.
     @Published var memoryEnabled = true
 
+    // [P2-cache-contract] Memory fragments frozen per session. The system
+    // prompt head must stay byte-stable across turns so DeepSeek prefix
+    // caching hits: a mid-session memory_write or midnight rollover that
+    // re-reads disk would rewrite the head and lose the whole prefix.
+    // Loaded once per sessionId; memory_get still reads live files on demand.
+    private var memoryFragmentCacheKey: String?
+    private var memoryFragmentCacheGlobal: String?
+    private var memoryFragmentCacheDaily: String?
+
+    func frozenMemoryFragments() -> (global: String?, daily: String?) {
+        let key = sessionId ?? "nil"
+        if memoryFragmentCacheKey != key {
+            memoryFragmentCacheKey = key
+            memoryFragmentCacheGlobal = Self.loadGlobalMemoryFragment()
+            memoryFragmentCacheDaily = Self.loadRecentDailyMemoryFragment()
+        }
+        return (memoryFragmentCacheGlobal, memoryFragmentCacheDaily)
+    }
+
     // MARK: - Session Stats
     /// Accumulated streaming duration (seconds) for output token speed calculation.
     var sessionStreamDuration: TimeInterval = 0

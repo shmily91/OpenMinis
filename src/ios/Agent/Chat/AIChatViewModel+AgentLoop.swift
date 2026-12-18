@@ -364,10 +364,12 @@ extension AIChatViewModel {
         // global default.
         AppLogger(category: "MemDiag").info("[MemDiag] inject-decision sid=\(self.sessionId?.prefix(8) ?? "nil") vm.memoryEnabled=\(self.memoryEnabled)")
         if memoryEnabled {
-            if let memoryFragment = Self.loadGlobalMemoryFragment() {
+            // [P2-cache-contract] Frozen per session (byte-stable head for prefix cache).
+            let frozen = frozenMemoryFragments()
+            if let memoryFragment = frozen.global {
                 userSystemPrompt += "\n\n" + memoryFragment
             }
-            if let dailyFragment = Self.loadRecentDailyMemoryFragment() {
+            if let dailyFragment = frozen.daily {
                 userSystemPrompt += "\n\n" + dailyFragment
             }
         }
@@ -1235,10 +1237,12 @@ extension AIChatViewModel {
                 // new provider must respect the per-session memoryEnabled
                 // toggle the same way the initial system prompt did.
                 if memoryEnabled {
-                    if let memoryFragment = Self.loadGlobalMemoryFragment() {
+                    // [P2-cache-contract] Same frozen fragments as the first injection site.
+                    let frozen = frozenMemoryFragments()
+                    if let memoryFragment = frozen.global {
                         userSystemPrompt += "\n\n" + memoryFragment
                     }
-                    if let dailyFragment = Self.loadRecentDailyMemoryFragment() {
+                    if let dailyFragment = frozen.daily {
                         userSystemPrompt += "\n\n" + dailyFragment
                     }
                 }
