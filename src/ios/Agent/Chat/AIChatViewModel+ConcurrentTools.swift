@@ -153,16 +153,6 @@ extension AIChatViewModel {
         let cancelled: Bool
     }
 
-    // [P1-tool-registry] Registry of the 8 static builtin tools. Built per
-    // dispatch: extensions cannot carry stored properties, and construction is
-    // pure value assembly (definitions from makeAgentTools(), BuiltinTools.swift);
-    // dispatch only ever uses get() on it.
-    private var builtinToolsRegistry: ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult> {
-        let registry = ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>()
-        registerBuiltinTools(into: registry)
-        return registry
-    }
-
     /// Execute a single tool use, returning a self-contained outcome.
     /// All mutations to `messages[msgIdx].blocks[blockIdx]` happen inside
     /// (the VM is @MainActor so this is safe even when invoked from
@@ -502,11 +492,14 @@ extension AIChatViewModel {
 
         let dispatchName = tu.name
         do {
+        // [P1-tool-registry] Static builtin tools dispatch through the
+        // registry. Definitions reuse `tools` (the loop's makeAgentTools()
+        // output this function already received) — no rebuild per dispatch.
+        // A miss falls through to the switch, which keeps only user_ask
+        // and the sub-agent tool.
+        let builtinToolsRegistry = ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>()
+        registerBuiltinTools(into: builtinToolsRegistry, definitions: tools)
         if let reg = builtinToolsRegistry.get(dispatchName) {
-            // [P1-tool-registry] Static builtin tools dispatch through the
-            // registry (lazily built from makeAgentTools() definitions).
-            // A miss falls through to the switch, which keeps only user_ask
-            // and the sub-agent tool.
             let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, tools: tools,
                                       batchBudget: batchBudget, argsJson: argsJson, toolArgs: toolArgs)
             let res = try await reg.execute(req)

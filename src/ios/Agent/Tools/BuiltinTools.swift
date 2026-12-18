@@ -30,22 +30,22 @@ typealias BuiltinToolResult = (
 )
 
 extension AIChatViewModel {
-    /// The 8 static builtin tool names, in makeAgentTools() order.
-    static let builtinToolNames: [String] = [
-        "shell_execute", "file_read", "file_write", "file_edit",
-        "browser_use", "read_image", "memory_write", "memory_get",
-    ]
-
-    /// Register the 8 builtin tools into `registry`. Definitions are taken from
-    /// makeAgentTools(); a tool conditionally dropped from that list (AgentToolSwitch /
-    /// memoryEnabled / vision gate) still gets a registration carrying a
-    /// placeholder definition — the dispatch cases were unconditional before, and
-    /// the handler bodies carry their own runtime gates (e.g. browser_use's
-    /// AgentToolSwitch check), so dispatch behavior stays identical. The
-    /// registry's definitions are held for the P3 plugin kernel's unified exit,
-    /// not consumed by dispatch.
-    func registerBuiltinTools(into registry: ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>) {
-        let defs = Dictionary(uniqueKeysWithValues: makeAgentTools().map { ($0.name, $0) })
+    /// Register the 8 builtin tools into `registry`. Definitions come from the
+    /// caller's current tool list (the loop's makeAgentTools() output — the
+    /// dispatcher already holds it, so it is not rebuilt per dispatch); a tool
+    /// conditionally dropped from that list (AgentToolSwitch / memoryEnabled /
+    /// vision gate) still gets a registration carrying a placeholder definition
+    /// — the dispatch cases were unconditional before, and the handler bodies
+    /// carry their own runtime gates (e.g. browser_use's AgentToolSwitch
+    /// check), so dispatch behavior stays identical. The registry's definitions
+    /// are held for the P3 plugin kernel's unified exit, not consumed by dispatch.
+    func registerBuiltinTools(
+        into registry: ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>,
+        definitions toolList: [AgentToolDefinition]
+    ) {
+        // uniquingKeysWith, not uniqueKeysWithValues: a duplicate name in the
+        // list must not trap at dispatch time.
+        let defs = Dictionary(toolList.map { ($0.name, $0) }, uniquingKeysWith: { _, later in later })
         func definition(_ name: String) -> AgentToolDefinition {
             defs[name] ?? AgentToolDefinition(name: name, description: "", parameters: [:], required: [])
         }
