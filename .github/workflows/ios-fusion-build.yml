@@ -70,7 +70,7 @@ jobs:
               echo "preinstalled: $f"
             else
               echo "installing missing: $f"
-              timeout 600 brew install "$f" || echo "INSTALL FAILED (continuing): $f"
+              brew install "$f"
             fi
           done
           which ninja llvm go meson || true
