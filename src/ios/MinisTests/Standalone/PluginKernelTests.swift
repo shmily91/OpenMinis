@@ -1,5 +1,7 @@
-// PluginKernelTests.swift — Linux 单测：
-//   cp PluginKernelTests.swift /tmp/main.swift && swiftc PluginKernel.swift /tmp/main.swift -o t && ./t
+// PluginKernelTests.swift — 独立行为单测（非 XCTest；顶层代码要求 main.swift 文件名）。不在 App target 内。
+// 运行（仓库根目录）：
+//   cd src/ios && cp MinisTests/Standalone/PluginKernelTests.swift /tmp/main.swift \
+//     && swiftc Agent/Tools/PluginKernel.swift /tmp/main.swift -o /tmp/pk && /tmp/pk
 var failures = 0
 func expect(_ cond: Bool, _ msg: String) {
     if cond { print("ok: \(msg)") } else { failures += 1; print("FAIL: \(msg)") }

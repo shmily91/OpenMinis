@@ -1,5 +1,7 @@
-// ToolRegistryTests.swift — Linux 单测（顶层代码要求 main.swift 文件名）：
-//   cp ToolRegistryTests.swift /tmp/main.swift && swiftc ToolRegistry.swift /tmp/main.swift -o t && ./t
+// ToolRegistryTests.swift — 独立行为单测（非 XCTest；顶层代码要求 main.swift 文件名）。不在 App target 内。
+// 运行（仓库根目录）：
+//   cd src/ios && cp MinisTests/Standalone/ToolRegistryTests.swift /tmp/main.swift \
+//     && swiftc Agent/Tools/ToolRegistry.swift /tmp/main.swift -o /tmp/rt && /tmp/rt
 var failures = 0
 func expect(_ cond: Bool, _ msg: String) {
     if cond { print("ok: \(msg)") } else { failures += 1; print("FAIL: \(msg)") }
