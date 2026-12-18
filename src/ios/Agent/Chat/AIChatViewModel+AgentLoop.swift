@@ -316,6 +316,19 @@ extension AIChatViewModel {
         userAskAskedThisRun = false  // [T-user-ask-fallback]
         logger.info("[UserAsk] exposure=\(userAskDecision.exposed) deferred=\(userAskDecision.deferred) reason=\(userAskDecision.reason)")
         var tools = makeAgentTools()
+        // [P4-a ToolHost] One host per loop run: the static plugin manifest loads
+        // once here, and every model step takes a fixed declaration snapshot from
+        // it (ToolHost.swift). Before this the registry was rebuilt on every tool
+        // call, so nothing plugin-shaped had a lifecycle.
+        let toolHost = ToolHost<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>(manifest: [
+            self.builtinToolPlugin(definitions: tools),
+            HelloWorldPlugin.descriptor,
+        ])
+        if !toolHost.loadFailures.isEmpty {
+            logger.warning("[PluginKernel] manifest load failed: \(toolHost.loadFailures.map(\.name).joined(separator: ","))")
+        } else if toolHost.context.service(HelloWorldPlugin.markerService) == nil {
+            logger.warning("[PluginKernel] hello-world marker missing — the plugin manifest is not loading")
+        }
         var helperWrapUpInjected = false
         // [FEAT-261028-04] The wrap-up above was for the time budget (not the
         // turn cap), so an extension may take it back.
@@ -2343,6 +2356,12 @@ extension AIChatViewModel {
             // with its source index and stitch results back in order after
             // every task completes.
             let toolsSnapshot = tools
+            // [P4-a ToolHost] One ToolStep per model step: every tool call in this
+            // batch resolves through the same fixed declaration snapshot.
+            let toolStep = toolHost.step(declaring: toolsSnapshot, name: { $0.name })
+            if toolStep.declarationsChanged {
+                logger.info("[PluginKernel] tool declarations changed since the previous step (\(toolStep.declaredNames.count) tools) — the request prefix after the tool list will not match the cache")
+            }
             // [T-user-ask] Recovery snapshot for a user_ask in this batch.
             currentBatchAssistantRaw = deferredAssistantRaw
             currentBatchToolUseIds = toolEntries.map(\.id)
@@ -2393,7 +2412,7 @@ extension AIChatViewModel {
                             ))
                         }
                         let outcome = await self.executeSingleToolUse(
-                            tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor
+                            tu: tu, msgIdx: msgIdx, step: toolStep, batchBudget: imageBudgetActor
                         )
                         return (idx, outcome)
                     }

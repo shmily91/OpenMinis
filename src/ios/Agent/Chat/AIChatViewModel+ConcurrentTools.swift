@@ -171,10 +171,12 @@ extension AIChatViewModel {
     func executeSingleToolUse(
         tu: StreamResult.ToolEntry,
         msgIdx: Int,
-        tools: [AgentToolDefinition],
+        step: ToolStep<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>,
         batchBudget: BatchImageBudget
     ) async -> ToolExecOutcome {
         let blockIdx = tu.blockIdx
+        // The declarations this step was built from; JSON repair and preflight read them.
+        let tools = step.declaredDefinitions
 
         // [T-perf-cpu-probe] Every tool call in the app funnels through this
         // function, so one pair of samples here covers them all — no per-tool
@@ -493,28 +495,13 @@ extension AIChatViewModel {
         let dispatchName = tu.name
         do {
         // [P1-tool-registry] Static builtin tools dispatch through the
-        // registry. Definitions reuse `tools` (the loop's makeAgentTools()
-        // output this function already received) — no rebuild per dispatch.
-        // A miss falls through to the switch, which keeps only user_ask
-        // and the sub-agent tool.
-        // [P3-kernel-wiring] The builtin tools are the first plugin: the static
-        // manifest is loaded into a plugin context and dispatch resolves through
-        // its `tools` service. A load failure is logged and the call falls
-        // through to the switch below. The context is per dispatch while every
-        // plugin is stateless (cost: a handful of registrations); it moves to
-        // loop scope when a stateful plugin (tool-web's readiness listeners) lands.
-        let pluginContext = PluginContext()
-        let manifestFailures = PluginLoader.load([
-            self.builtinToolPlugin(definitions: tools),
-            HelloWorldPlugin.descriptor,
-        ], into: pluginContext)
-        if !manifestFailures.isEmpty {
-            ctLogger.warning("[PluginKernel] manifest load failed: \(manifestFailures.map(\.name).joined(separator: ","))")
-        } else if pluginContext.service(HelloWorldPlugin.markerService) == nil {
-            ctLogger.warning("[PluginKernel] hello-world marker missing — the plugin manifest is not loading")
-        }
-        let builtinToolsRegistry: ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>? = ToolPlugin.registry(in: pluginContext)
-        if let reg = builtinToolsRegistry?.get(dispatchName) {
+        // registry; a miss falls through to the switch, which keeps only
+        // user_ask and the sub-agent tool.
+        // [P3-kernel-wiring] The builtin tools are the first plugin: the loop's
+        // ToolHost loaded the static manifest once and this step carries its
+        // `tools` service. A failed load was logged there; here it only means
+        // every call falls through to the switch.
+        if let reg = step.handler(for: dispatchName) {
             let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, argsJson: argsJson, toolArgs: toolArgs)
             let res = try await reg.execute(req)
             toolOutput = res.output
