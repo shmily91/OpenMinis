@@ -34,7 +34,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-latest resolves to an arm64 runner. On 2026-12-18 that pool was
+    # capacity constrained: the job was never acquired ("not acquired by Runner
+    # of type hosted even after multiple attempts"). The Intel pool builds the
+    # same Xcode projects, so target it explicitly.
+    runs-on: macos-15-intel
     timeout-minutes: 180
     env:
       CONFIGURATION: ${{ github.event.inputs.configuration || 'Debug' }}
