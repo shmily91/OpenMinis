@@ -58,6 +58,89 @@ func runKernelTests() throws {
     expect(failed == ["bad"], "loader reports failed plugins")
     expect(ctx6.service("s1") as? Int == 1 && ctx6.service("s2") as? Int == 2, "plugins after failure still applied")
 
+    // 8. waterfall with zero listeners returns the payload unchanged (same instance, not a copy/transform).
+    let cw = PluginContext()
+    final class Ref { let id: Int; init(_ id: Int) { self.id = id } }
+    let ref = Ref(3)
+    expect((cw.waterfall("nobody", 7) as? Int) == 7, "waterfall with zero listeners returns value payload unchanged")
+    expect((cw.waterfall("nobody", ref) as? Ref) === ref, "waterfall with zero listeners returns the same instance")
+
+    // 9. emit with no listeners is a no-op (nothing queued, nothing replayed to later listeners).
+    let cq = PluginContext()
+    cq.emit("quiet", 1)
+    var later: [Int] = []
+    cq.on("quiet") { p in later.append(p as? Int ?? 0); return nil }
+    expect(later.isEmpty, "emit with no listeners queues nothing for later listeners")
+    cq.emit("quiet", 2)
+    expect(later == [2], "later emit reaches listener; earlier no-listener emit was not replayed")
+
+    // 10. waterfall listener registered FIRST that never calls next short-circuits the rest.
+    let cs = PluginContext()
+    var downstreamCalls = 0
+    cs.onWaterfall("wf") { _, _ in "stop" } // first; ignores next
+    cs.onWaterfall("wf") { p, next in downstreamCalls += 1; return next(p) }
+    let short = cs.waterfall("wf", 1)
+    expect((short as? String) == "stop", "first listener without next decides the result")
+    expect(downstreamCalls == 0, "first listener without next prevents downstream listeners from running")
+
+    // 11. disposeAll runs addEffect disposers in reverse registration order (recorded).
+    let co = PluginContext()
+    var effectOrder: [String] = []
+    co.addEffect { effectOrder.append("e1") }
+    co.addEffect { effectOrder.append("e2") }
+    co.addEffect { effectOrder.append("e3") }
+    expect(effectOrder.isEmpty, "effects do not run before disposeAll")
+    co.disposeAll()
+    expect(effectOrder == ["e3", "e2", "e1"], "disposeAll runs effects in reverse registration order")
+    co.disposeAll()
+    expect(effectOrder == ["e3", "e2", "e1"], "second disposeAll does not re-run effects")
+
+    // 12. a service disposer invoked after disposeAll is safe: no crash, no resurrection.
+    let cd = PluginContext()
+    let dAfter = cd.registerService("s", 1)
+    cd.disposeAll()
+    dAfter?()
+    expect(cd.service("s") == nil, "service disposer after disposeAll does not resurrect the service")
+
+    // 13. service(_:as:) returns nil for a wrong type (and for an unknown name).
+    let ct = PluginContext()
+    ct.registerService("n", 42)
+    expect(ct.service("n", as: String.self) == nil, "typed service returns nil for wrong type")
+    expect(ct.service("n", as: Int.self) == 42, "typed service still resolves the correct type")
+    expect(ct.service("missing", as: Int.self) == nil, "typed service returns nil for unknown name")
+
+    // 14. empty manifest: nothing applied, no failures.
+    let ce = PluginContext()
+    let noneFailed = PluginLoader.load([], into: ce)
+    expect(noneFailed.isEmpty, "empty manifest loads with no failures")
+
+    // 15. registering after disposeAll. ACTUAL behavior: disposeAll clears state but leaves the
+    // context reusable — later services/listeners work and are rolled back by the next disposeAll.
+    let cr = PluginContext()
+    cr.registerService("old", 1)
+    cr.disposeAll()
+    let dLate = cr.registerService("late", 9)
+    expect(dLate != nil && cr.service("late") as? Int == 9, "context reusable after disposeAll: service registers and resolves")
+    var late: [Int] = []
+    cr.on("e") { p in late.append(p as? Int ?? 0); return nil }
+    cr.emit("e", 1)
+    expect(late == [1], "context reusable after disposeAll: listeners registered afterwards receive events")
+    cr.disposeAll()
+    expect(cr.service("late") == nil, "second disposeAll rolls back post-dispose registrations")
+
+    // 16. stale service disposer after re-register of the same name: must be inert
+    // (dsh contract: a disposer rolls back only its own registration).
+    let cst = PluginContext()
+    let oldS = cst.registerService("svc", "v1")
+    oldS?()
+    expect(cst.service("svc") == nil, "first service disposed")
+    let newS = cst.registerService("svc", "v2")
+    expect(newS != nil && cst.service("svc") as? String == "v2", "service re-register after dispose succeeds")
+    oldS?() // OLD disposer again
+    expect(cst.service("svc") as? String == "v2", "stale service disposer is inert: re-registered service survives")
+    newS?()
+    expect(cst.service("svc") == nil, "new service disposer removes the new service")
+
     print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 }
 try runKernelTests()

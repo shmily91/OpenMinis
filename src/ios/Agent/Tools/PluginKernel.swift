@@ -15,25 +15,30 @@ typealias PluginDisposer = () -> Void
 
 final class PluginContext {
     private var services: [String: Any] = [:]
+    /// 每个服务注册的身份令牌：disposer 只移除自己那次注册。
+    private var serviceTokens: [String: Int] = [:]
+    private var nextToken = 0
     private var disposers: [PluginDisposer] = []
     private var listeners: [String: [(Any) -> Any?]] = [:]
     private var waterfallListeners: [String: [(Any, @escaping (Any) -> Any?) -> Any?]] = [:]
 
     // MARK: services
 
-    /// 注册服务。返回精确 disposer；同名冲突拒绝（不覆盖）。
+    /// 注册服务。返回精确 disposer（同名重注册后，旧 disposer 惰性）；同名冲突拒绝（不覆盖）。
     @discardableResult
     func registerService(_ name: String, _ value: Any) -> PluginDisposer? {
         guard services[name] == nil else { return nil }
+        nextToken += 1
+        let token = nextToken
         services[name] = value
-        let disposer: PluginDisposer = { [weak self] in self?.removeService(name) }
-        disposers.append(disposer)
-        return disposer
+        serviceTokens[name] = token
+        return { [weak self] in self?.removeService(name, token: token) }
     }
 
-    private func removeService(_ name: String) {
-        guard services[name] != nil else { return }
+    private func removeService(_ name: String, token: Int) {
+        guard serviceTokens[name] == token else { return }
         services[name] = nil
+        serviceTokens[name] = nil
     }
 
     func service(_ name: String) -> Any? { services[name] }
@@ -42,7 +47,7 @@ final class PluginContext {
 
     // MARK: effects
 
-    /// 登记一个可逆 effect；内核 dispose 时统一回滚。
+    /// 登记一个可逆 effect；内核 dispose 时统一回滚（逆序）。
     func addEffect(_ effect: @escaping PluginDisposer) {
         disposers.append(effect)
     }
@@ -75,11 +80,12 @@ final class PluginContext {
 
     // MARK: lifecycle
 
-    /// 回滚全部 effect/服务注册（插件卸载语义）。幂等。
+    /// 回滚全部 effect/服务注册（插件卸载语义）。幂等；之后上下文可复用。
     func disposeAll() {
         let all = disposers
         disposers.removeAll()
         services.removeAll()
+        serviceTokens.removeAll()
         listeners.removeAll()
         waterfallListeners.removeAll()
         for disposer in all.reversed() { disposer() }
@@ -88,7 +94,7 @@ final class PluginContext {
 
 /// 静态 manifest 加载器（iOS 无 npm 动态安装；插件=随 App 打包的描述符清单）。
 enum PluginLoader {
-    /// 按清单顺序应用插件。单个插件抛错不中断其余（记录后继续）。
+    /// 按清单顺序应用插件。单个插件抛错不中断其余（返回失败插件名）。
     static func load(_ manifest: [PluginDescriptor], into context: PluginContext) -> [String] {
         var failed: [String] = []
         for plugin in manifest {

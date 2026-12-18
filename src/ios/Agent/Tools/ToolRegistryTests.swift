@@ -40,6 +40,62 @@ func runTests() async throws {
     expect(d3 != nil && r.get("a")?.definition == "defA2", "re-register after removal")
     expect(r.all.map(\.name) == ["b", "c", "a"], "re-register appends at end")
 
+    // 8. get on an unknown name returns nil (never registered) and on a disposed name.
+    expect(r.get("never-registered") == nil, "get on unknown name returns nil")
+    let rm = ToolRegistry<String, String, String>()
+    let db = rm.register(name: "a", definition: "a") { _ in "a" }
+    db?()
+    expect(rm.get("a") == nil, "get on a disposed name returns nil")
+
+    // 9. all reflects removals from the middle while preserving order of the rest.
+    let mid = ToolRegistry<String, String, String>()
+    mid.register(name: "a", definition: "a") { _ in "a" }
+    let dmid = mid.register(name: "b", definition: "b") { _ in "b" }
+    let dmid2 = mid.register(name: "c", definition: "c") { _ in "c" }
+    mid.register(name: "d", definition: "d") { _ in "d" }
+    mid.register(name: "e", definition: "e") { _ in "e" }
+    dmid?()
+    expect(mid.all.map(\.name) == ["a", "c", "d", "e"], "middle removal keeps remaining order")
+    dmid2?()
+    expect(mid.all.map(\.name) == ["a", "d", "e"], "second middle removal keeps remaining order")
+    expect(mid.all.map(\.definition) == ["a", "d", "e"], "definitions still match after removals")
+
+    // 10. execute propagates a thrown error from the handler (not swallowed, not wrapped).
+    struct Boom: Error {}
+    let re = ToolRegistry<String, String, String>()
+    re.register(name: "boom", definition: "d") { _ in throw Boom() }
+    var caught: Error?
+    do { _ = try await re.get("boom")!.execute("{}") } catch { caught = error }
+    expect(caught is Boom, "execute propagates handler error to caller")
+    expect((caught as? Boom) != nil, "propagated error keeps its concrete type")
+
+    // 11. two registries are independent (no shared state behind the generic type).
+    let r1 = ToolRegistry<String, String, String>()
+    let r2 = ToolRegistry<String, String, String>()
+    let d1a = r1.register(name: "t", definition: "one") { _ in "1" }
+    expect(r2.register(name: "t", definition: "two") { _ in "2" } != nil, "same name registers in a second registry")
+    expect(r1.get("t")?.definition == "one" && r2.get("t")?.definition == "two", "registries resolve independently")
+    d1a?()
+    expect(r1.get("t") == nil && r2.get("t")?.definition == "two", "disposer in one registry leaves the other intact")
+    expect(r2.all.map(\.name) == ["t"], "second registry unaffected by first registry's disposer")
+
+    // 12. Stale disposer after re-register of the same name.
+    // dsh contract (registry.ts:17-48): register returns the EXACT disposer for THAT registration
+    // only; a disposer already consumed must be inert and must never touch a later registration
+    // under the same name.
+    let stale = ToolRegistry<String, String, String>()
+    let oldD = stale.register(name: "dup", definition: "v1") { _ in "1" }
+    oldD?()
+    expect(stale.get("dup") == nil, "first registration disposed")
+    let newD = stale.register(name: "dup", definition: "v2") { _ in "2" }
+    expect(newD != nil && stale.get("dup")?.definition == "v2", "re-register after dispose succeeds")
+    oldD?() // OLD disposer again
+    expect(stale.get("dup")?.definition == "v2", "stale disposer is inert: re-registered 'dup' survives")
+    expect(stale.all.map(\.name) == ["dup"], "registry keeps the new registration")
+    newD?()
+    expect(stale.get("dup") == nil, "new disposer removes the new registration")
+    expect(stale.register(name: "dup", definition: "v3") { _ in "3" } != nil, "name is free again")
+
     print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 }
 try await runTests()
