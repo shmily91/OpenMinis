@@ -320,10 +320,11 @@ extension AIChatViewModel {
         // once here, and every model step takes a fixed declaration snapshot from
         // it (ToolHost.swift). Before this the registry was rebuilt on every tool
         // call, so nothing plugin-shaped had a lifecycle.
-        let toolHost = ToolHost<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>(manifest: [
+        let toolHost = ToolHost<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>(
+            manifest: [
             self.builtinToolPlugin(definitions: tools),
             HelloWorldPlugin.descriptor,
-        ])
+        ], policy: OffloadToolPolicy())
         if !toolHost.loadFailures.isEmpty {
             logger.warning("[PluginKernel] manifest load failed: \(toolHost.loadFailures.map(\.name).joined(separator: ","))")
         } else if toolHost.context.service(HelloWorldPlugin.markerService) == nil {

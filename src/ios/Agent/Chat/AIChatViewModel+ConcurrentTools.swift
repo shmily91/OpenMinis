@@ -502,7 +502,8 @@ extension AIChatViewModel {
         // `tools` service. A failed load was logged there; here it only means
         // every call falls through to the switch.
         if let reg = step.handler(for: dispatchName) {
-            let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, argsJson: argsJson, toolArgs: toolArgs)
+            let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, argsJson: argsJson, toolArgs: toolArgs,
+                                      policy: step.policy)
             let res = try await reg.execute(req)
             toolOutput = res.output
             toolSuccess = res.success
@@ -1023,8 +1024,8 @@ extension AIChatViewModel {
         ctLogger.info("[OffloadPerm] shell command: \(command)")
         if let offloadCmd = OffloadPermissionManager.extractOffloadCommand(from: command) {
             ctLogger.info("[OffloadPerm] matched offload: \(offloadCmd), level: \(OffloadPermissionManager.shared.permissionLevel(for: offloadCmd).rawValue)")
-            let permResult = await OffloadPermissionManager.shared.checkPermission(
-                for: offloadCmd, sessionId: self.sessionId, fullCommand: command
+            let permResult = await req.policy.checkOffload(
+                command: offloadCmd, sessionId: self.sessionId, fullCommand: command
             )
             if case .denied(let msg) = permResult {
                 ctLogger.info("[OffloadPerm] DENIED: \(offloadCmd)")
