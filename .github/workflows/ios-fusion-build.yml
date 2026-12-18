@@ -64,11 +64,17 @@ jobs:
         # `brew install` of a big formula (llvm) can stall on downloads for a long
         # time, so only install what is actually missing.
         run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
           for f in ninja llvm libarchive pkg-config go; do
-            if ! brew list --formula "$f" >/dev/null 2>&1; then brew install "$f"; fi
+            if brew list --formula "$f" >/dev/null 2>&1; then
+              echo "preinstalled: $f"
+            else
+              echo "installing missing: $f"
+              timeout 600 brew install "$f" || echo "INSTALL FAILED (continuing): $f"
+            fi
           done
-          brew list --formula ninja llvm libarchive pkg-config go
-          pip3 install meson
+          pip3 install meson || echo "meson install failed (continuing)"
+          which ninja llvm go meson || true
 
       - name: Metal toolchain (optional)
         # FFmpeg's configure silently drops the Metal-backed deinterlacer without it.

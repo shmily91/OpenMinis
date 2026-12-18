@@ -62,17 +62,15 @@ rm -rf Payload/Minis.app/PlugIns
 
 签名需要三样东西：开发证书（p12）、描述文件、权限文件。它们的获取流程在本机的 ios-dev 技能文档里：`/var/minis/skills/ios-dev/references/signing.md`。要点：
 
-- 证书：`~/.ios-signer/keys/dev.p12`（口令在 `p12.pass`，只走环境变量）。
+- 证书与口令：按 ios-dev 技能文档 `references/signing.md` 约定的位置取开发证书。口令只走环境变量，不要打印。
 - 描述文件：用你的免费账号为包名 `com.openminis.app.fusion` 新建一个。App ID 形如 `XTL-<你的团队ID>.com.openminis.app.fusion`。描述文件只有 7 天。
 - 用 rcodesign 签：
 
 ```sh
-rcodesign sign --p12 ~/.ios-signer/keys/dev.p12 --p12-passphrase-env IOSDEV_P12_PASS \
+rcodesign sign --p12 <证书文件的路径> --p12-passphrase-env IOSDEV_P12_PASS \
   --entitlements fusion.entitlements --code-signature-flags runtime \
   /tmp/fusion/Payload/Minis.app
 ```
-
-`IOSDEV_P12_PASS` 从 `p12.pass` 文件读进环境变量，不要打印。
 
 ## 步骤 5：打包并安装
 
