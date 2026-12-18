@@ -1,0 +1,67 @@
+# 现状
+
+本文是参考文档。它描述融合代码在分支 `plugin-fusion/p1-tool-registry` 上的样子。读它来了解有哪些文件、一次工具调用怎么走、怎么验证。
+
+## 文件
+
+融合代码在 `src/ios/Agent/Tools/`。六个文件都不依赖 UIKit，可以用 `swiftc` 单独编译和测试。
+
+| 文件 | 职责 |
+|---|---|
+| `ToolRegistry.swift` | 可逆工具注册表。`register` 返回一个只属于这次注册的 disposer。同名重注册会被拒绝，返回 `nil`。 |
+| `PluginKernel.swift` | 插件内核。`PluginContext` 提供服务注册、事件、以及一条可逆 effect 日志。`PluginLoader.load` 按清单装载插件。插件抛错时，它回滚到加载前的检查点。 |
+| `ToolPlugin.swift` | 工具类插件。插件把工具贡献进上下文里名为 `tools` 的服务。重名的工具让后装载的插件失败。 |
+| `ToolHost.swift` | 工具宿主。一次 agent 循环运行装载一次清单。每个模型步调用 `step(declaring:name:)` 得到一个 `ToolStep`。 |
+| `BuiltinTools.swift` | 8 个内置工具作为第一个插件。`ToolExecRequest` 和 `BuiltinToolResult` 也在这里。 |
+| `FusionPlugins.swift` | `HelloWorldPlugin`。它只登记一个标记服务，用来确认清单装载成功。 |
+
+`src/ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift` 里有 8 个 handler 方法。它们是原来的 `switch` 分支体，内容逐字搬过来的。
+
+## 一次工具调用怎么走
+
+1. agent 循环调用 `makeAgentTools()` 得到工具声明。
+2. 循环用这份声明创建 `ToolHost`，清单是 `[builtinToolPlugin, HelloWorldPlugin.descriptor]`。
+3. 每个模型步调用 `toolHost.step(declaring:name:)`，得到一个 `ToolStep`。
+4. 步内的每个工具调用进入 `executeSingleToolUse(tu:msgIdx:step:batchBudget:)`。
+5. `step.handler(for:)` 按名字解析工具。解析到就执行它的 handler。没解析到就走 `switch`。`switch` 里只剩 `UserAskTool` 和子代理工具。
+6. `switch` 之后统一构造 `ToolExecOutcome`。
+
+## 验证
+
+在仓库根目录运行：
+
+```sh
+bash scripts/fusion/run-standalone-tests.sh
+```
+
+你看到四行 `ALL PASS` 和一行 `ALL SUITES PASS`。在提交 `482f287` 上，四个套件的断言数是 28、44、16、18。
+
+改了 handler 方法所在的文件之后，再运行：
+
+```sh
+python3 scripts/fusion/equiv-check.py
+```
+
+你看到 `TOTAL DIFF LINES: 0`。这个脚本把 8 个 handler 的方法体归一化回原来的 `switch` 分支体，然后逐行比较。
+
+在 `src/ios/Agent/Tools/` 下加了 Swift 文件之后，运行：
+
+```sh
+python3 scripts/fusion/pbx-sources.py
+```
+
+你在输出里看到 `OK   Agent/Tools/<你的文件>.swift`。看不到就说明文件没进 App target。
+
+## 你需要知道的约束
+
+- `src/ios/Agent/` 不是 Xcode 的同步根组。往这个目录加 Swift 文件，必须在 `src/ios/Minis.xcodeproj/project.pbxproj` 里登记四处：`PBXBuildFile`、`PBXFileReference`、分组的孩子列表、Sources 构建阶段。漏掉任何一处，Xcode 构建会报 `cannot find type in scope`。
+- 独立测试不是 XCTest。它们的顶层代码要求文件名叫 `main.swift`，所以运行脚本会先把测试文件拷贝到临时目录。
+- 在手机的 Linux 容器里跑全应用 typecheck 不可靠。内存不够，进程会卡死。不要跑。类型的最终检查是 CI 里的 Xcode 构建。
+- `docs/` 下的 Markdown 文件不需要在 `project.pbxproj` 里登记。
+
+## 还没做的事
+
+- 内核的事件是同步的。需要等待的事件（例如等待用户审批）用不了。手册 02 解决这件事。
+- 权限检查在 `handleShellExecute` 的方法体里，不是插件可以拦截的事件。它用一个单槽位保存等待中的审批请求。手册 03 修槽位。
+- 系统提示词在 `AIChatViewModel+AgentLoop.swift` 里拼接了两处。
+- 还没有外部插件。计划里的试点是 dsh 的 tool-web。
