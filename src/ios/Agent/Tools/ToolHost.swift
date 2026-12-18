@@ -12,6 +12,7 @@ struct ToolStep<Def, Req, Res> {
     /// 下一次请求的前缀必然失配（前缀缓存整段失效）——缓存审计里的“工具列表波动”在此可观测。
     let declarationsChanged: Bool
     let registry: ToolRegistry<Def, Req, Res>?
+    let policy: ToolPolicy
 
     /// 按名解析可执行的工具；未注册返回 nil（调用方走未知工具路径）。
     func handler(for name: String) -> ToolRegistration<Def, Req, Res>? { registry?.get(name) }
@@ -23,11 +24,14 @@ final class ToolHost<Def, Req, Res> {
     /// 装载失败的插件（每个都已各自回滚到加载前）。
     let loadFailures: [PluginLoader.LoadFailure]
     private let registry: ToolRegistry<Def, Req, Res>?
+    /// 每次工具调用的放行策略。
+    let policy: ToolPolicy
     private var lastDeclaredNames: [String]?
 
     /// 用静态清单装载一个宿主。清单里没有任何工具插件时 registry 为 nil，
     /// 之后每个 step 的 handler 解析都返回 nil。
-    init(manifest: [PluginDescriptor]) {
+    init(manifest: [PluginDescriptor], policy: ToolPolicy) {
+        self.policy = policy
         let ctx = PluginContext()
         let failures = PluginLoader.load(manifest, into: ctx)
         context = ctx
@@ -42,7 +46,7 @@ final class ToolHost<Def, Req, Res> {
         lastDeclaredNames = names
         return ToolStep(
             declaredDefinitions: definitions, declaredNames: names,
-            declarationsChanged: changed, registry: registry
+            declarationsChanged: changed, registry: registry, policy: policy
         )
     }
 

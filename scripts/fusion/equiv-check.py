@@ -52,6 +52,8 @@ def norm_handler(lines):
     out = []
     for l in lines:
         s = l.strip()
+        s = s.replace("req.policy.checkOffload(", "OffloadPermissionManager.shared.checkPermission(")
+        s = s.replace("command: offloadCmd, sessionId: self.sessionId, fullCommand: command", "for: offloadCmd, sessionId: self.sessionId, fullCommand: command")
         if 'req.' in s and s.startswith('let ') and s.endswith('req.' + s.split('req.')[1]):
             continue  # unpack preamble: let x = req.x
         if s in PRESET: continue

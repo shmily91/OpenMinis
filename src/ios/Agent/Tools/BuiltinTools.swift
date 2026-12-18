@@ -11,6 +11,7 @@ struct ToolExecRequest {
     let msgIdx: Int
     let argsJson: String
     let toolArgs: [String: Any]
+    let policy: ToolPolicy
 }
 
 /// Handler result. (output, success) per the wiring design, plus the fields
