@@ -41,24 +41,32 @@ func runKernelTests() throws {
     ctx4.onWaterfall("wf") { p, next in next(p) }
     expect((ctx4.waterfall("wf", "x") as? String) == "short", "waterfall short-circuits without next")
 
-    // 6. disposeAll rolls back, idempotent
+    // 6. disposeAll rolls back, idempotent; a service registered BY a teardown
+    // disposer is swept too (no leak), and teardown can still resolve its own service.
     let ctx5 = PluginContext()
     ctx5.registerService("a", 1)
-    ctx5.addEffect { ctx5.registerService("b", 2) }
+    var sawDuringTeardown: Int? = nil
+    ctx5.addEffect {
+        sawDuringTeardown = ctx5.service("a") as? Int
+        ctx5.registerService("b", 2)
+    }
     ctx5.disposeAll()
     ctx5.disposeAll()
     expect(ctx5.service("a") == nil, "disposeAll removes services, idempotent")
+    expect(ctx5.service("b") == nil, "service registered during teardown does not leak")
+    expect(sawDuringTeardown == 1, "teardown disposer can resolve its own service")
 
-    // 7. manifest load: failing plugin does not stop others
+    // 7. manifest load: a failing plugin is rolled back to its checkpoint and does not stop others
     let ctx6 = PluginContext()
     struct Boom: Error {}
     let failed = PluginLoader.load([
-        PluginDescriptor(name: "ok1", apply: { c in c.registerService("s1", 1) }, config: [:]),
-        PluginDescriptor(name: "bad", apply: { _ in throw Boom() }, config: [:]),
-        PluginDescriptor(name: "ok2", apply: { c in c.registerService("s2", 2) }, config: [:]),
+        PluginDescriptor(name: "ok1", apply: { c, _ in c.registerService("s1", 1) }, config: [:]),
+        PluginDescriptor(name: "bad", apply: { c, _ in c.registerService("half", 9); throw Boom() }, config: [:]),
+        PluginDescriptor(name: "ok2", apply: { c, _ in c.registerService("s2", 2) }, config: [:]),
     ], into: ctx6)
-    expect(failed == ["bad"], "loader reports failed plugins")
+    expect(failed.map(\.name) == ["bad"], "loader reports failed plugins")
     expect(ctx6.service("s1") as? Int == 1 && ctx6.service("s2") as? Int == 2, "plugins after failure still applied")
+    expect(ctx6.service("half") == nil, "failed plugin's registrations are rolled back")
 
     // 8. waterfall with zero listeners returns the payload unchanged (same instance, not a copy/transform).
     let cw = PluginContext()
@@ -142,6 +150,48 @@ func runKernelTests() throws {
     expect(cst.service("svc") as? String == "v2", "stale service disposer is inert: re-registered service survives")
     newS?()
     expect(cst.service("svc") == nil, "new service disposer removes the new service")
+
+    // 17. listener registrations are reversible (on / onWaterfall return disposers).
+    let cl = PluginContext()
+    var hits: [Int] = []
+    let off = cl.on("e") { p in hits.append(p as? Int ?? 0); return nil }
+    cl.emit("e", 1)
+    off()
+    cl.emit("e", 2)
+    expect(hits == [1], "on() disposer removes its listener")
+    let cw2 = PluginContext()
+    let offW = cw2.onWaterfall("wf") { _, _ in "short" }
+    expect((cw2.waterfall("wf", 1) as? String) == "short", "waterfall listener fires before disposal")
+    offW()
+    expect((cw2.waterfall("wf", 1) as? Int) == 1, "onWaterfall() disposer removes its listener")
+
+    // 18. rollback is partial: only effects registered after the checkpoint are undone.
+    let cp = PluginContext()
+    cp.registerService("keep", 1)
+    let mark = cp.checkpoint()
+    cp.registerService("drop", 2)
+    cp.rollback(to: mark)
+    expect(cp.service("keep") as? Int == 1, "rollback keeps effects before the checkpoint")
+    expect(cp.service("drop") == nil, "rollback undoes effects after the checkpoint")
+
+    // 19. plugin config reaches apply.
+    let cc = PluginContext()
+    var gotCfg: [String: Any] = [:]
+    let cfgFailed = PluginLoader.load([
+        PluginDescriptor(name: "cfg", apply: { _, cfg in gotCfg = cfg }, config: ["k": "v"]),
+    ], into: cc)
+    expect(cfgFailed.isEmpty && (gotCfg["k"] as? String) == "v", "plugin config is passed to apply")
+
+    // 20. a listener that disposes another listener during emit does not crash.
+    let cm = PluginContext()
+    var order: [String] = []
+    let offSecond = cm.on("m") { _ in order.append("second"); return nil }
+    cm.on("m") { _ in order.append("first"); offSecond(); return nil }
+    cm.emit("m", 1)
+    expect(order == ["second", "first"], "emit iterates a snapshot: disposing a listener mid-emit is safe")
+    order.removeAll()
+    cm.emit("m", 2)
+    expect(order == ["first"], "disposed listener no longer fires")
 
     print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 }

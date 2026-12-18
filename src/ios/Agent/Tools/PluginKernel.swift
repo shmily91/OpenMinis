@@ -1,12 +1,13 @@
 // PluginKernel.swift — dsh Cordis 语义子集（融合 P3 内核骨架）。
-// 纯 Swift 无 import：服务注册表 + 可逆 effect（disposer）+ 事件 emit/waterfall + 静态 manifest。
+// 纯 Swift 无 import：服务注册表 + 统一可逆 effect 日志 + 事件 emit/waterfall + 静态 manifest。
 // 契约对齐 dsh：vendor/cordis（Context/inject/effect）、docs/cordis-primer.md（5 种 dispatch 取 emit+waterfall 子集）、
 // tool-web 范例（name + apply(ctx, config)）。完整 inject 依赖等待、include、5 模式全集留待插件生态需要时再加。
+// 并发约定：非线程安全，调用方须限定在单一 actor（App 侧为 @MainActor）。
 
-/// 插件贡献的最小单元：加载函数 + 可选配置。
+/// 插件贡献的最小单元：加载函数 + 配置（dsh：apply(ctx, config)）。
 struct PluginDescriptor {
     let name: String
-    let apply: (PluginContext) throws -> Void
+    let apply: (PluginContext, [String: Any]) throws -> Void
     let config: [String: Any]
 }
 
@@ -18,9 +19,10 @@ final class PluginContext {
     /// 每个服务注册的身份令牌：disposer 只移除自己那次注册。
     private var serviceTokens: [String: Int] = [:]
     private var nextToken = 0
-    private var disposers: [PluginDisposer] = []
-    private var listeners: [String: [(Any) -> Any?]] = [:]
-    private var waterfallListeners: [String: [(Any, @escaping (Any) -> Any?) -> Any?]] = [:]
+    /// 统一可逆日志：服务、监听器、自定义 effect 的 disposer 都压到这里，rollback 逆序弹出。
+    private var effects: [PluginDisposer] = []
+    private var listeners: [String: [(id: Int, fn: (Any) -> Any?)]] = [:]
+    private var waterfallListeners: [String: [(id: Int, fn: (Any, @escaping (Any) -> Any?) -> Any?)]] = [:]
 
     // MARK: services
 
@@ -32,7 +34,9 @@ final class PluginContext {
         let token = nextToken
         services[name] = value
         serviceTokens[name] = token
-        return { [weak self] in self?.removeService(name, token: token) }
+        let disposer: PluginDisposer = { [weak self] in self?.removeService(name, token: token) }
+        effects.append(disposer)
+        return disposer
     }
 
     private func removeService(_ name: String, token: Int) {
@@ -47,20 +51,35 @@ final class PluginContext {
 
     // MARK: effects
 
-    /// 登记一个可逆 effect；内核 dispose 时统一回滚（逆序）。
+    /// 登记一个可逆 effect；rollback/disposeAll 时逆序执行。
     func addEffect(_ effect: @escaping PluginDisposer) {
-        disposers.append(effect)
+        effects.append(effect)
+    }
+
+    /// 当前 effect 日志深度，作为回滚检查点。
+    func checkpoint() -> Int { effects.count }
+
+    /// 逆序回滚到检查点（含回滚过程中新登记的 effect）。
+    func rollback(to mark: Int) {
+        while effects.count > mark { effects.popLast()?() }
     }
 
     // MARK: events
 
     /// emit：通知所有监听者，无返回值（dsh dispatch 模式之一）。
     func emit(_ event: String, _ payload: Any) {
-        for listener in listeners[event] ?? [] { _ = listener(payload) }
+        for listener in listeners[event] ?? [] { _ = listener.fn(payload) }
     }
 
-    func on(_ event: String, _ listener: @escaping (Any) -> Any?) {
-        listeners[event, default: []].append(listener)
+    /// 注册监听者，返回可移除它的 disposer。
+    @discardableResult
+    func on(_ event: String, _ listener: @escaping (Any) -> Any?) -> PluginDisposer {
+        nextToken += 1
+        let id = nextToken
+        listeners[event, default: []].append((id: id, fn: listener))
+        let disposer: PluginDisposer = { [weak self] in self?.listeners[event]?.removeAll { $0.id == id } }
+        effects.append(disposer)
+        return disposer
     }
 
     /// waterfall：around 中间件链（dsh primer :35-37）。每个监听者收
@@ -69,37 +88,54 @@ final class PluginContext {
         let chain = waterfallListeners[event] ?? []
         func run(_ index: Int, _ value: Any) -> Any? {
             guard index < chain.count else { return value }
-            return chain[index](value) { next in run(index + 1, next) }
+            return chain[index].fn(value) { next in run(index + 1, next) }
         }
         return run(0, payload)
     }
 
-    func onWaterfall(_ event: String, _ listener: @escaping (Any, @escaping (Any) -> Any?) -> Any?) {
-        waterfallListeners[event, default: []].append(listener)
+    /// 注册 waterfall 监听者，返回可移除它的 disposer。
+    @discardableResult
+    func onWaterfall(_ event: String, _ listener: @escaping (Any, @escaping (Any) -> Any?) -> Any?) -> PluginDisposer {
+        nextToken += 1
+        let id = nextToken
+        waterfallListeners[event, default: []].append((id: id, fn: listener))
+        let disposer: PluginDisposer = { [weak self] in self?.waterfallListeners[event]?.removeAll { $0.id == id } }
+        effects.append(disposer)
+        return disposer
     }
 
     // MARK: lifecycle
 
-    /// 回滚全部 effect/服务注册（插件卸载语义）。幂等；之后上下文可复用。
+    /// 回滚全部 effect/服务/监听（插件卸载语义）：先逆序跑 disposer（teardown 期间仍能解析自己的
+    /// 服务），再清扫残余。幂等；之后上下文可复用。
     func disposeAll() {
-        let all = disposers
-        disposers.removeAll()
+        rollback(to: 0)
         services.removeAll()
         serviceTokens.removeAll()
         listeners.removeAll()
         waterfallListeners.removeAll()
-        for disposer in all.reversed() { disposer() }
     }
 }
 
 /// 静态 manifest 加载器（iOS 无 npm 动态安装；插件=随 App 打包的描述符清单）。
 enum PluginLoader {
-    /// 按清单顺序应用插件。单个插件抛错不中断其余（返回失败插件名）。
-    static func load(_ manifest: [PluginDescriptor], into context: PluginContext) -> [String] {
-        var failed: [String] = []
+    struct LoadFailure {
+        let name: String
+        let error: Error
+    }
+
+    /// 按清单顺序应用插件。单个插件抛错不中断其余：该插件已做的注册回滚到加载前，失败带错误返回。
+    static func load(_ manifest: [PluginDescriptor], into context: PluginContext) -> [LoadFailure] {
+        var failures: [LoadFailure] = []
         for plugin in manifest {
-            do { try plugin.apply(context) } catch { failed.append(plugin.name) }
+            let mark = context.checkpoint()
+            do {
+                try plugin.apply(context, plugin.config)
+            } catch {
+                context.rollback(to: mark)
+                failures.append(LoadFailure(name: plugin.name, error: error))
+            }
         }
-        return failed
+        return failures
     }
 }
