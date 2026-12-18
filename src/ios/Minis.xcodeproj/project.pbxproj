@@ -573,6 +573,8 @@
 		F1700001 /* ToolRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700002 /* ToolRegistry.swift */; };
 		F1700003 /* BuiltinTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700004 /* BuiltinTools.swift */; };
 		F1700005 /* PluginKernel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700006 /* PluginKernel.swift */; };
+		F1700008 /* ToolPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700009 /* ToolPlugin.swift */; };
+		F170000A /* FusionPlugins.swift in Sources */ = {isa = PBXBuildFile; fileRef = F170000B /* FusionPlugins.swift */; };
 		E5VMD0001 /* MinisURLPathDecoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMD0011 /* MinisURLPathDecoding.swift */; };
 		E5VMSPL001B /* AIChatViewModel+Lifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMSPL001R /* AIChatViewModel+Lifecycle.swift */; };
 		E5VMSPL002B /* AIChatViewModel+ContextUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMSPL002R /* AIChatViewModel+ContextUsage.swift */; };
@@ -1455,6 +1457,8 @@
 		F1700002 /* ToolRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolRegistry.swift"; sourceTree = "<group>"; };
 		F1700004 /* BuiltinTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BuiltinTools.swift"; sourceTree = "<group>"; };
 		F1700006 /* PluginKernel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PluginKernel.swift"; sourceTree = "<group>"; };
+		F1700009 /* ToolPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolPlugin.swift"; sourceTree = "<group>"; };
+		F170000B /* FusionPlugins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FusionPlugins.swift"; sourceTree = "<group>"; };
 		E5VMD0011 /* MinisURLPathDecoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinisURLPathDecoding.swift; sourceTree = "<group>"; };
 		E5VMSPL001R /* AIChatViewModel+Lifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+Lifecycle.swift"; sourceTree = "<group>"; };
 		E5VMSPL002R /* AIChatViewModel+ContextUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+ContextUsage.swift"; sourceTree = "<group>"; };
@@ -1944,6 +1948,8 @@
 				F1700002 /* ToolRegistry.swift */,
 				F1700004 /* BuiltinTools.swift */,
 				F1700006 /* PluginKernel.swift */,
+				F1700009 /* ToolPlugin.swift */,
+				F170000B /* FusionPlugins.swift */,
 			);
 			path = Tools;
 			sourceTree = "<group>";
@@ -3421,6 +3427,8 @@
 				F1700001 /* ToolRegistry.swift in Sources */,
 				F1700003 /* BuiltinTools.swift in Sources */,
 				F1700005 /* PluginKernel.swift in Sources */,
+				F1700008 /* ToolPlugin.swift in Sources */,
+				F170000A /* FusionPlugins.swift in Sources */,
 				E5LD00001 /* ToolLoopDetector.swift in Sources */,
 				E5CAL0001 /* CookieAuditLogger.swift in Sources */,
 				E5F200001 /* MarkdownPrepRegex.swift in Sources */,
