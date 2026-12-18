@@ -7,7 +7,7 @@ func expect(_ cond: Bool, _ msg: String) {
     if cond { print("ok: \(msg)") } else { failures += 1; print("FAIL: \(msg)") }
 }
 
-func runKernelTests() throws {
+func runKernelTests() async throws {
     // 1. service register/resolve
     let ctx = PluginContext()
     let d = ctx.registerService("tools", 42)
@@ -193,6 +193,52 @@ func runKernelTests() throws {
     cm.emit("m", 2)
     expect(order == ["first"], "disposed listener no longer fires")
 
+    // 21. async waterfall awaits each next before continuing.
+    let cAsyncChain = PluginContext()
+    var asyncOrder: [String] = []
+    cAsyncChain.onAsyncWaterfall("wf") { p, next in
+        asyncOrder.append("first-start")
+        let result = await next(p)
+        asyncOrder.append("first-end")
+        return result
+    }
+    cAsyncChain.onAsyncWaterfall("wf") { p, next in
+        asyncOrder.append("second")
+        return await next((p as? Int ?? 0) + 1)
+    }
+    let asyncResult = await cAsyncChain.waterfallAsync("wf", 1)
+    expect((asyncResult as? Int) == 2, "async waterfall returns the value passed through next")
+    expect(asyncOrder == ["first-start", "second", "first-end"], "async waterfall awaits next before it continues")
+
+    // 22. a listener that does not call next short-circuits.
+    let cAsyncShort = PluginContext()
+    var downstreamRan = false
+    cAsyncShort.onAsyncWaterfall("wf") { _, _ in "stop" }
+    cAsyncShort.onAsyncWaterfall("wf") { p, next in
+        downstreamRan = true
+        return await next(p)
+    }
+    expect((await cAsyncShort.waterfallAsync("wf", 1) as? String) == "stop", "async waterfall short-circuits without next")
+    expect(downstreamRan == false, "the listener after a short-circuit does not run")
+
+    // 23. zero listeners return the payload unchanged.
+    let cAsyncEmpty = PluginContext()
+    expect((await cAsyncEmpty.waterfallAsync("none", 7) as? Int) == 7, "async waterfall with zero listeners returns the payload")
+
+    // 24. the disposer removes its listener. disposeAll clears the others.
+    let cAsyncDispose = PluginContext()
+    let offAsync = cAsyncDispose.onAsyncWaterfall("wf") { _, _ in "a" }
+    cAsyncDispose.onAsyncWaterfall("wf") { p, next in await next(p) }
+    offAsync()
+    expect((await cAsyncDispose.waterfallAsync("wf", 1) as? Int) == 1, "onAsyncWaterfall disposer removes its listener")
+    cAsyncDispose.onAsyncWaterfall("wf") { _, _ in "b" }
+    cAsyncDispose.disposeAll()
+    expect((await cAsyncDispose.waterfallAsync("wf", 1) as? Int) == 1, "disposeAll clears async listeners")
+
+    // 25. async listeners and sync listeners are separate lists.
+    let cAsyncSeparate = PluginContext()
+    cAsyncSeparate.onWaterfall("wf") { _, _ in "sync" }
+    expect((await cAsyncSeparate.waterfallAsync("wf", 1) as? Int) == 1, "waterfallAsync does not see sync listeners")
     print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 }
-try runKernelTests()
+try await runKernelTests()

@@ -24,6 +24,8 @@ final class PluginContext {
     private var listeners: [String: [(id: Int, fn: (Any) -> Any?)]] = [:]
     private var waterfallListeners: [String: [(id: Int, fn: (Any, @escaping (Any) -> Any?) -> Any?)]] = [:]
 
+    private var asyncWaterfallListeners: [String: [(id: Int, fn: (Any, @escaping (Any) async -> Any?) async -> Any?)]] = [:]
+
     // MARK: services
 
     /// 注册服务。返回精确 disposer（同名重注册后，旧 disposer 惰性）；同名冲突拒绝（不覆盖）。
@@ -104,6 +106,33 @@ final class PluginContext {
         return disposer
     }
 
+    /// waterfall 的异步版。监听者可以 await，例如等待用户审批。
+    /// 语义与同步版相同：调 next 委派并返回它的结果，不调 next 就短路。
+    func waterfallAsync(_ event: String, _ payload: Any) async -> Any? {
+        let chain = asyncWaterfallListeners[event] ?? []
+        func run(_ index: Int, _ value: Any) async -> Any? {
+            guard index < chain.count else { return value }
+            return await chain[index].fn(value) { next in await run(index + 1, next) }
+        }
+        return await run(0, payload)
+    }
+
+    /// 注册异步 waterfall 监听者，返回可移除它的 disposer。
+    @discardableResult
+    func onAsyncWaterfall(
+        _ event: String,
+        _ listener: @escaping (Any, @escaping (Any) async -> Any?) async -> Any?
+    ) -> PluginDisposer {
+        nextToken += 1
+        let id = nextToken
+        asyncWaterfallListeners[event, default: []].append((id: id, fn: listener))
+        let disposer: PluginDisposer = { [weak self] in
+            self?.asyncWaterfallListeners[event]?.removeAll { $0.id == id }
+        }
+        effects.append(disposer)
+        return disposer
+    }
+
     // MARK: lifecycle
 
     /// 回滚全部 effect/服务/监听（插件卸载语义）：先逆序跑 disposer（teardown 期间仍能解析自己的
@@ -114,6 +143,7 @@ final class PluginContext {
         serviceTokens.removeAll()
         listeners.removeAll()
         waterfallListeners.removeAll()
+        asyncWaterfallListeners.removeAll()
     }
 }
 
