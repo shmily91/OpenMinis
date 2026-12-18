@@ -30,5 +30,7 @@ run PluginKernel "$T/PluginKernelTests.swift" "$A/PluginKernel.swift"
 run ToolPlugin    "$T/ToolPluginTests.swift"    "$A/ToolRegistry.swift" "$A/PluginKernel.swift" "$A/ToolPlugin.swift"
 run ToolHost      "$T/ToolHostTests.swift"      "$A/ToolRegistry.swift" "$A/PluginKernel.swift" "$A/ToolPlugin.swift" "$A/ToolHost.swift"
 
+run ApprovalQueue "$T/ApprovalQueueTests.swift" "$A/ApprovalQueue.swift"
+
 [ "$status" -eq 0 ] && echo "ALL SUITES PASS" || echo "SOME SUITE FAILED"
 exit "$status"
