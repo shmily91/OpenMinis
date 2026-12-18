@@ -65,7 +65,7 @@ jobs:
         # time, so only install what is actually missing.
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          for f in ninja llvm libarchive pkg-config go; do
+          for f in ninja llvm libarchive pkg-config go meson; do
             if brew list --formula "$f" >/dev/null 2>&1; then
               echo "preinstalled: $f"
             else
@@ -73,7 +73,6 @@ jobs:
               timeout 600 brew install "$f" || echo "INSTALL FAILED (continuing): $f"
             fi
           done
-          pip3 install meson || echo "meson install failed (continuing)"
           which ninja llvm go meson || true
 
       - name: Metal toolchain (optional)
