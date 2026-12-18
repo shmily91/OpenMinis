@@ -146,7 +146,10 @@ final class OffloadPermissionManager: ObservableObject {
         .init(name: "apple-vision", displayLabel: "Vision", description: "", category: .system, showInSettings: false),
     ]
 
+    /// 队首请求。界面只显示这一张卡。它被应答或超时后，下一个请求顶上来。
     @Published var pendingRequest: PermissionRequest?
+    /// 所有等待中的请求。应答和超时都从这里取，取到的一方负责结束这个请求。
+    private var requestQueue = ApprovalQueue<PermissionRequest>(id: \.id)
 
     /// Per-session "Ask Once" grants: [sessionId: Set<commandName>]
     private var sessionGrants: [String: Set<String>] = [:]
@@ -259,15 +262,15 @@ final class OffloadPermissionManager: ObservableObject {
                     fullCommand: fullCommand,
                     continuation: continuation
                 )
-                self.pendingRequest = request
+                self.requestQueue.enqueue(request)
+                self.pendingRequest = self.requestQueue.front
 
-                // 30s timeout
+                // 30s timeout. It only ends this request.
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 30_000_000_000)
-                    if self.pendingRequest?.id == request.id {
-                        self.pendingRequest = nil
-                        continuation.resume(returning: false)
-                    }
+                    guard self.requestQueue.take(id: request.id) != nil else { return }
+                    self.pendingRequest = self.requestQueue.front
+                    continuation.resume(returning: false)
                 }
             }
 
@@ -289,8 +292,8 @@ final class OffloadPermissionManager: ObservableObject {
     // MARK: - UI Response
 
     func respond(to requestId: String, allowed: Bool) {
-        guard let request = pendingRequest, request.id == requestId else { return }
-        pendingRequest = nil
+        guard let request = requestQueue.take(id: requestId) else { return }
+        pendingRequest = requestQueue.front
         request.continuation.resume(returning: allowed)
     }
 

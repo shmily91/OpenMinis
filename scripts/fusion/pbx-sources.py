@@ -77,7 +77,7 @@ for g in list_ids(native[0], "fileSystemSynchronizedGroups"):
 swift = sorted(set(swift))
 
 required = ["Agent/Tools/ToolRegistry.swift", "Agent/Tools/BuiltinTools.swift", "Agent/Tools/PluginKernel.swift",
-            "Agent/Tools/ToolPlugin.swift", "Agent/Tools/FusionPlugins.swift", "Agent/Tools/ToolHost.swift"]
+            "Agent/Tools/ToolPlugin.swift", "Agent/Tools/FusionPlugins.swift", "Agent/Tools/ToolHost.swift", "Agent/Tools/ApprovalQueue.swift"]
 forbidden = ["ToolRegistryTests.swift", "PluginKernelTests.swift", "ToolPluginTests.swift"]
 
 print("app Sources phase:", len(out), "files,", len(swift), "swift")
