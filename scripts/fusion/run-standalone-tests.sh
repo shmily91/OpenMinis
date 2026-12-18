@@ -29,6 +29,8 @@ run ToolRegistry "$T/ToolRegistryTests.swift" "$A/ToolRegistry.swift"
 run PluginKernel "$T/PluginKernelTests.swift" "$A/PluginKernel.swift"
 run ToolPlugin    "$T/ToolPluginTests.swift"    "$A/ToolRegistry.swift" "$A/PluginKernel.swift" "$A/ToolPlugin.swift"
 run ToolHost      "$T/ToolHostTests.swift"      "$A/ToolRegistry.swift" "$A/PluginKernel.swift" "$A/ToolPlugin.swift" "$A/ToolHost.swift"
+run SystemPromptComposer "$T/SystemPromptComposerTests.swift" "$SRC/Agent/Chat/SystemPromptComposer.swift"
+
 
 run ApprovalQueue "$T/ApprovalQueueTests.swift" "$A/ApprovalQueue.swift"
 
