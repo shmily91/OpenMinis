@@ -288,4 +288,26 @@ extension AIChatViewModel {
                 + "- SOUL.md (your persona / identity) is unaffected and remains active above."
         }
     }
+
+    // [P4-c SystemPromptComposer] 系统提示词只在这里组装。首轮和模型回退两处
+    // 都调用它，所以两处不可能再各拼各的。
+    func composedSystemPrompt(
+        capability: String?,
+        behavior: String?,
+        skills: String?,
+        mcp: String?,
+        memoryGlobal: String?,
+        memoryDaily: String?
+    ) -> String {
+        SystemPromptComposer.compose(SystemPromptComposer.sections(
+            base: baseSystemPrompt,
+            capability: capability,
+            behavior: behavior,
+            skills: skills,
+            mcp: mcp,
+            memoryGlobal: memoryGlobal,
+            memoryDaily: memoryDaily,
+            status: memoryStatusFragment
+        ))
+    }
 }

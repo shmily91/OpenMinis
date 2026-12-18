@@ -570,6 +570,7 @@
 		E5VMC0005 /* AIChatViewModel+Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0015 /* AIChatViewModel+Persistence.swift */; };
 		E5VMC0006 /* AIChatViewModel+BackgroundTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */; };
 		E5VMC0007 /* AIChatViewModel+ConcurrentTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */; };
+		F1700010 /* SystemPromptComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700011 /* SystemPromptComposer.swift */; };
 		F1700001 /* ToolRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700002 /* ToolRegistry.swift */; };
 		F1700003 /* BuiltinTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700004 /* BuiltinTools.swift */; };
 		F1700005 /* PluginKernel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1700006 /* PluginKernel.swift */; };
@@ -1456,6 +1457,7 @@
 		E5VMC0015 /* AIChatViewModel+Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+Persistence.swift"; sourceTree = "<group>"; };
 		E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+BackgroundTask.swift"; sourceTree = "<group>"; };
 		E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+ConcurrentTools.swift"; sourceTree = "<group>"; };
+		F1700011 /* SystemPromptComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SystemPromptComposer.swift"; sourceTree = "<group>"; };
 		F1700002 /* ToolRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolRegistry.swift"; sourceTree = "<group>"; };
 		F1700004 /* BuiltinTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BuiltinTools.swift"; sourceTree = "<group>"; };
 		F1700006 /* PluginKernel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PluginKernel.swift"; sourceTree = "<group>"; };
@@ -2547,6 +2549,7 @@
 				E5VMC0015 /* AIChatViewModel+Persistence.swift */,
 				E5VMC0016 /* AIChatViewModel+BackgroundTask.swift */,
 				E5VMC0017 /* AIChatViewModel+ConcurrentTools.swift */,
+				F1700011 /* SystemPromptComposer.swift */,
 				E53000014 /* ChatStore.swift */,
 				E5CSSPL001R /* ChatStore+Schema.swift */,
 				E5CSSPL002R /* ChatStore+SessionCRUD.swift */,
@@ -3430,6 +3433,7 @@
 				E5VMC0005 /* AIChatViewModel+Persistence.swift in Sources */,
 				E5VMC0006 /* AIChatViewModel+BackgroundTask.swift in Sources */,
 				E5VMC0007 /* AIChatViewModel+ConcurrentTools.swift in Sources */,
+				F1700010 /* SystemPromptComposer.swift in Sources */,
 				F1700001 /* ToolRegistry.swift in Sources */,
 				F1700003 /* BuiltinTools.swift in Sources */,
 				F1700005 /* PluginKernel.swift in Sources */,

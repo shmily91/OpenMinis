@@ -340,30 +340,21 @@ extension AIChatViewModel {
         // [T-subagent-termination] The closing request was sent in this run (once).
         var helperClosingNudgeSent = false
 
-        var userSystemPrompt = baseSystemPrompt
         // `var` for [T-ios-switch-model-next-request]: a mid-turn model switch
         // replaces it so the next request carries the new model's limits.
         var activeModel = ProviderConfigStore.shared.entry(for: entry.id)?.model ?? selectedModel
-        if let capFragment = activeModel.capabilityPromptFragment {
-            userSystemPrompt += "\n\n" + capFragment
-        }
-        if let behaviorFragment = activeModel.agentBehaviorPromptFragment {
-            userSystemPrompt += "\n\n" + behaviorFragment
-        }
 
         // Inject enabled skill metadata into system prompt
         // [T-p1-delegate-task] A helper inherits the PARENT session's skill
         // and MCP enablement (the user configured those for the conversation
         // that spawned it; the child session has no overrides of its own).
-        if let sid = helperConfig?.parentSessionId ?? sessionId,
-           let skillFragment = SkillStore.shared.skillPromptFragment(for: sid) {
-            userSystemPrompt += "\n\n" + skillFragment
+        let skillFragment = (helperConfig?.parentSessionId ?? sessionId).flatMap {
+            SkillStore.shared.skillPromptFragment(for: $0)
         }
 
         // [T-mcp-integration-ios] Inject Top-20 enabled MCP server metadata.
-        if let sid = helperConfig?.parentSessionId ?? sessionId,
-           let mcpFragment = MCPStore.shared.systemPromptSnippet(for: sid) {
-            userSystemPrompt += "\n\n" + mcpFragment
+        let mcpFragment = (helperConfig?.parentSessionId ?? sessionId).flatMap {
+            MCPStore.shared.systemPromptSnippet(for: $0)
         }
 
         // [T-memory-toggle-gates-injection-and-tools-ios] Memory injection
@@ -376,19 +367,17 @@ extension AIChatViewModel {
         // session so a repro shows whether loadSession seeded it from the
         // global default.
         AppLogger(category: "MemDiag").info("[MemDiag] inject-decision sid=\(self.sessionId?.prefix(8) ?? "nil") vm.memoryEnabled=\(self.memoryEnabled)")
-        if memoryEnabled {
-            // [P2-cache-contract] Frozen per session (byte-stable head for prefix cache).
-            let frozen = frozenMemoryFragments()
-            if let memoryFragment = frozen.global {
-                userSystemPrompt += "\n\n" + memoryFragment
-            }
-            if let dailyFragment = frozen.daily {
-                userSystemPrompt += "\n\n" + dailyFragment
-            }
-        }
-        // Authoritative memory-status footer (overrides any earlier
-        // baseSystemPrompt mentions when memory is disabled).
-        userSystemPrompt += memoryStatusFragment
+        // [P4-c SystemPromptComposer] One assembly point. Memory is frozen per
+        // session ([P2-cache-contract]) and read only while it is enabled.
+        let memoryFragments = memoryEnabled ? frozenMemoryFragments() : nil
+        var userSystemPrompt = composedSystemPrompt(
+            capability: activeModel.capabilityPromptFragment,
+            behavior: activeModel.agentBehaviorPromptFragment,
+            skills: skillFragment,
+            mcp: mcpFragment,
+            memoryGlobal: memoryFragments?.global,
+            memoryDaily: memoryFragments?.daily
+        )
 
         let promptBuildMs = (CFAbsoluteTimeGetCurrent() - loopSetupStart) * 1000
         logger.info("⏱️ [runAgentLoop] prompt build elapsed=\(String(format: "%.1f", promptBuildMs))ms history=\(self.agentHistory.count)")
@@ -1225,41 +1214,32 @@ extension AIChatViewModel {
                 // use. This stayed on the model the run started with, which
                 // may since have been removed with its provider.
                 activeModel = newEntry.model
-                userSystemPrompt = baseSystemPrompt
-                if let capFragment = newEntry.model.capabilityPromptFragment {
-                    userSystemPrompt += "\n\n" + capFragment
-                }
-                if let behaviorFragment = newEntry.model.agentBehaviorPromptFragment {
-                    userSystemPrompt += "\n\n" + behaviorFragment
-                }
                 // [T-ios-helper-fallback-parent-skills] Same key as the setup
                 // path: a helper uses its PARENT's skill / MCP enablement.
                 // Keying on the child id here made a sub-agent that fell back
                 // lose the parent's skills and MCP servers mid-run.
-                if let sid = helperConfig?.parentSessionId ?? sessionId,
-                   let skillFragment = SkillStore.shared.skillPromptFragment(for: sid) {
-                    userSystemPrompt += "\n\n" + skillFragment
+                let skillFragment = (helperConfig?.parentSessionId ?? sessionId).flatMap {
+                    SkillStore.shared.skillPromptFragment(for: $0)
                 }
                 // [T-mcp-integration-ios] Inject Top-20 enabled MCP metadata.
-                if let sid = helperConfig?.parentSessionId ?? sessionId,
-                   let mcpFragment = MCPStore.shared.systemPromptSnippet(for: sid) {
-                    userSystemPrompt += "\n\n" + mcpFragment
+                let mcpFragment = (helperConfig?.parentSessionId ?? sessionId).flatMap {
+                    MCPStore.shared.systemPromptSnippet(for: $0)
                 }
                 // [T-memory-toggle-gates-injection-and-tools-ios] Mirror
                 // the gate from the first injection site — fallback to a
                 // new provider must respect the per-session memoryEnabled
                 // toggle the same way the initial system prompt did.
-                if memoryEnabled {
-                    // [P2-cache-contract] Same frozen fragments as the first injection site.
-                    let frozen = frozenMemoryFragments()
-                    if let memoryFragment = frozen.global {
-                        userSystemPrompt += "\n\n" + memoryFragment
-                    }
-                    if let dailyFragment = frozen.daily {
-                        userSystemPrompt += "\n\n" + dailyFragment
-                    }
-                }
-                userSystemPrompt += memoryStatusFragment
+                // [P4-c SystemPromptComposer] Same assembly point as the first
+                // injection site, so a fallback rebuilds the same bytes.
+                let memoryFragments = memoryEnabled ? frozenMemoryFragments() : nil
+                userSystemPrompt = composedSystemPrompt(
+                    capability: newEntry.model.capabilityPromptFragment,
+                    behavior: newEntry.model.agentBehaviorPromptFragment,
+                    skills: skillFragment,
+                    mcp: mcpFragment,
+                    memoryGlobal: memoryFragments?.global,
+                    memoryDaily: memoryFragments?.daily
+                )
                 fallbackTrigger += 1
                 if !fallbackReasons.isEmpty {
                     // Resync the assistant message index by its stable id before
