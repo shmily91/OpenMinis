@@ -59,21 +59,22 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Install build dependencies
-        # Check before installing: the macOS images ship most of these. A plain
-        # `brew install` of a big formula (llvm) can stall on downloads for a long
-        # time, so only install what is actually missing.
+      - name: Brew dependencies (small first)
+        # One formula per step where it matters: a stalled download shows up as
+        # the stalled step, not as an opaque blob.
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          for f in ninja llvm libarchive pkg-config go meson; do
-            if brew list --formula "$f" >/dev/null 2>&1; then
-              echo "preinstalled: $f"
-            else
-              echo "installing missing: $f"
-              brew install "$f"
-            fi
+          for f in ninja pkg-config; do
+            brew list --formula "$f" >/dev/null 2>&1 || brew install "$f"
           done
-          which ninja llvm go meson || true
+      - name: Brew libarchive
+        run: brew list --formula libarchive >/dev/null 2>&1 || brew install libarchive
+      - name: Brew go
+        run: brew list --formula go >/dev/null 2>&1 || brew install go
+      - name: Brew meson
+        run: brew list --formula meson >/dev/null 2>&1 || brew install meson
+      - name: Brew llvm (last; biggest download)
+        run: brew list --formula llvm >/dev/null 2>&1 || brew install llvm
 
       - name: Metal toolchain (optional)
         # FFmpeg's configure silently drops the Metal-backed deinterlacer without it.
