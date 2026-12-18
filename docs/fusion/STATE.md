@@ -11,7 +11,11 @@
 | `ToolRegistry.swift` | 可逆工具注册表。`register` 返回一个只属于这次注册的 disposer。同名重注册会被拒绝，返回 `nil`。 |
 | `PluginKernel.swift` | 插件内核。`PluginContext` 提供服务注册、事件、以及一条可逆 effect 日志。`PluginLoader.load` 按清单装载插件。插件抛错时，它回滚到加载前的检查点。 |
 | `ToolPlugin.swift` | 工具类插件。插件把工具贡献进上下文里名为 `tools` 的服务。重名的工具让后装载的插件失败。 |
-| `ToolHost.swift` | 工具宿主。一次 agent 循环运行装载一次清单。每个模型步调用 `step(declaring:name:)` 得到一个 `ToolStep`。 |
+| `ToolHost.swift` | 工具宿主。一次 agent 循环运行装载一次清单。每个模型步调用 `step(declaring:name:)` 得到一个 `ToolStep`。宿主还带一个 `policy`（`ToolPolicy`），决定工具调用放不放行。 |
+| `ToolPolicy.swift` | 策略协议 `ToolPolicy` + `PermissionDecision`。纯 Swift。 |
+| `OffloadToolPolicy.swift` | 默认策略：转调 `OffloadPermissionManager.checkPermission`，返回值逐一映射。 |
+| `ApprovalQueue.swift` | 等待中的审批请求队列。界面只看队首。 |
+| `SystemPromptComposer.swift`（在 `Agent/Chat/`） | 系统提示词分节组装器。节有名字和顺序号，输出与旧的拼接逐字节相同。 |
 | `BuiltinTools.swift` | 8 个内置工具作为第一个插件。`ToolExecRequest` 和 `BuiltinToolResult` 也在这里。 |
 | `FusionPlugins.swift` | `HelloWorldPlugin`。它只登记一个标记服务，用来确认清单装载成功。 |
 
@@ -61,7 +65,6 @@ python3 scripts/fusion/pbx-sources.py
 
 ## 还没做的事
 
-- 内核的事件是同步的。需要等待的事件（例如等待用户审批）用不了。手册 02 解决这件事。
-- 权限检查在 `handleShellExecute` 的方法体里，不是插件可以拦截的事件。它用一个单槽位保存等待中的审批请求。手册 03 修槽位。
-- 系统提示词在 `AIChatViewModel+AgentLoop.swift` 里拼接了两处。
-- 还没有外部插件。计划里的试点是 dsh 的 tool-web。
+- 还没有外部插件。计划里的试点是 dsh 的 tool-web（手册 06 未写）。
+- 技能（skills）和 MCP 的片段每次循环仍然重新读取。会话中途开关一个技能，系统提示词会变，下一次请求的前缀缓存会失效。把它们在会话内冻结可以解决，但那样开关要到下一个会话才生效。要用户决定，没做。
+- 记忆快照的时效 = 这个 ViewModel 在 ViewModelCache 里的寿命。重开会话时如果 ViewModel 还在缓存里，快照不刷新。没有干净的"会话打开"钩子，留作产品取舍。
