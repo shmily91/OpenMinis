@@ -1360,6 +1360,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     // caching hits: a mid-session memory_write or midnight rollover that
     // re-reads disk would rewrite the head and lose the whole prefix.
     // Loaded once per sessionId; memory_get still reads live files on demand.
+    // Staleness horizon: the snapshot lives as long as this VM stays in
+    // ViewModelCache (capacity eviction / session deletion). Reopening a session
+    // whose VM is still cached keeps its snapshot — a deliberate trade of one
+    // prefix-stable head against freshness; revisit if long-lived sessions need it.
     private var memoryFragmentCacheKey: String?
     private var memoryFragmentCacheGlobal: String?
     private var memoryFragmentCacheDaily: String?
