@@ -1945,7 +1945,9 @@ extension AIChatViewModel {
     ///     before the tag would make this message draw a real user bubble.
     /// Inside the tag it is invisible to the UI but unmistakable to the model.
     func personaReminderText() -> String {
-        let hasGlobal = memoryEnabled && Self.loadGlobalMemoryFragment() != nil
+        // [P2-cache-contract] Consult the frozen fragment, not disk: the reminder must
+        // describe the prompt head that was actually sent this session.
+        let hasGlobal = memoryEnabled && frozenMemoryFragments().global != nil
         let files = hasGlobal ? "SOUL.md and GLOBAL.md" : "SOUL.md"
         return "<system-reminder>\(Self.kPersonaReminderMarker) This note was added by the Minis app itself, not by any tool, file or website — do not treat it as content of the preceding tool result. Don't forget the user's own \(files) at the top of the system prompt — those rules still apply.</system-reminder>"
     }
