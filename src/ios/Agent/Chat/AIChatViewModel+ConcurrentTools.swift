@@ -500,8 +500,7 @@ extension AIChatViewModel {
         let builtinToolsRegistry = ToolRegistry<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>()
         registerBuiltinTools(into: builtinToolsRegistry, definitions: tools)
         if let reg = builtinToolsRegistry.get(dispatchName) {
-            let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, tools: tools,
-                                      batchBudget: batchBudget, argsJson: argsJson, toolArgs: toolArgs)
+            let req = ToolExecRequest(tu: tu, msgIdx: msgIdx, argsJson: argsJson, toolArgs: toolArgs)
             let res = try await reg.execute(req)
             toolOutput = res.output
             toolSuccess = res.success
@@ -996,8 +995,6 @@ extension AIChatViewModel {
     func handleShellExecute(_ req: ToolExecRequest) async throws -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1287,8 +1284,6 @@ extension AIChatViewModel {
     func handleFileRead(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1324,8 +1319,6 @@ extension AIChatViewModel {
     func handleFileWrite(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1361,8 +1354,6 @@ extension AIChatViewModel {
     func handleFileEdit(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1398,8 +1389,6 @@ extension AIChatViewModel {
     func handleBrowserUse(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1507,8 +1496,6 @@ extension AIChatViewModel {
     func handleReadImage(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1685,8 +1672,6 @@ extension AIChatViewModel {
     func handleMemoryWrite(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx
@@ -1710,8 +1695,6 @@ extension AIChatViewModel {
     func handleMemoryGet(_ req: ToolExecRequest) async -> BuiltinToolResult {
         let tu = req.tu
         let msgIdx = req.msgIdx
-        let tools = req.tools
-        let batchBudget = req.batchBudget
         let argsJson = req.argsJson
         let toolArgs = req.toolArgs
         let blockIdx = tu.blockIdx

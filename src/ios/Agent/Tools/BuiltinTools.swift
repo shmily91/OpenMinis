@@ -8,8 +8,6 @@ import Foundation
 struct ToolExecRequest {
     let tu: AIChatViewModel.StreamResult.ToolEntry
     let msgIdx: Int
-    let tools: [AgentToolDefinition]
-    let batchBudget: AIChatViewModel.BatchImageBudget
     let argsJson: String
     let toolArgs: [String: Any]
 }
