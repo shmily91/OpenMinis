@@ -60,8 +60,14 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
 
       - name: Install build dependencies
+        # Check before installing: the macOS images ship most of these. A plain
+        # `brew install` of a big formula (llvm) can stall on downloads for a long
+        # time, so only install what is actually missing.
         run: |
-          brew install ninja llvm libarchive pkg-config go
+          for f in ninja llvm libarchive pkg-config go; do
+            if ! brew list --formula "$f" >/dev/null 2>&1; then brew install "$f"; fi
+          done
+          brew list --formula ninja llvm libarchive pkg-config go
           pip3 install meson
 
       - name: Metal toolchain (optional)
