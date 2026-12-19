@@ -29,8 +29,9 @@
 | [03-approval-queue](how-to/03-approval-queue.md) | P4-b（第一步） | 权限请求从单槽改成队列 | 已执行 |
 | [04-permission-policy-seam](how-to/04-permission-policy-seam.md) | P4-b（第二步） | 工具策略可注入（默认=权限管理器） | 已执行 |
 | [05-system-prompt-composer](how-to/05-system-prompt-composer.md) | P4-c | 系统提示词一处组装 | 已执行 |
-| 06-tool-web | P5 | 第一个外部插件，适配手机 | 未写 |
+| [06-tool-web](how-to/06-tool-web.md) | P5 | 第一个外部插件，适配手机（四阶段，阶段 1 已证明） | 可用 |
 | [07-install-ci-build](how-to/07-install-ci-build.md) | — | 把 CI 产物签名装到手机 | 可用 |
+| [08-ci-with-prebuilt-deps](how-to/08-ci-with-prebuilt-deps.md) | — | 把手机编好的原生依赖交给 CI，绕开 brew 限速 | 可用 |
 
 已完成的设计和证据在仓库之外的项目文档里：`PLAN.md`、`CONTRACT.md`、`AUDIT.md`、`TRANSFORM-PLAN.md`。
 

@@ -58,6 +58,8 @@ python3 scripts/fusion/pbx-sources.py
 
 ## 你需要知道的约束
 
+- **手机上编不了整个 App。** 手机的 Swift 工具链没有 Xcode 自带的 SwiftUI 宏插件（`SwiftUIMacros`、`SwiftMacros`），`@Observable`、`@State` 展不开，整模块编译必失败。App 只能在有 Xcode 的地方编（CI 的 macOS runner）。纯 Swift 的融合文件不受影响。产物的构建路径见手册 08。
+- **CI runner 的 brew 下载被限速。** ghcr.io 只有几十 KB/s，`llvm`/`go`/`meson` 装不动。手册 08 用手机编好的原生依赖绕开它。
 - `src/ios/Agent/` 不是 Xcode 的同步根组。往这个目录加 Swift 文件，必须在 `src/ios/Minis.xcodeproj/project.pbxproj` 里登记四处：`PBXBuildFile`、`PBXFileReference`、分组的孩子列表、Sources 构建阶段。漏掉任何一处，Xcode 构建会报 `cannot find type in scope`。
 - 独立测试不是 XCTest。它们的顶层代码要求文件名叫 `main.swift`，所以运行脚本会先把测试文件拷贝到临时目录。
 - 在手机的 Linux 容器里跑全应用 typecheck 不可靠。内存不够，进程会卡死。不要跑。类型的最终检查是 CI 里的 Xcode 构建。

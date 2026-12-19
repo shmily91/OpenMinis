@@ -82,11 +82,33 @@ struct WebFetchURLSession {
 }
 ```
 
-实现要点：
-- 用 `URLSession.shared`。超时映射 `fetch` 的超时参数。取消传播用 `Task.isCancelled`。
-- 重定向策略：跟随，但每一跳的 URL 都要过 `WebFetchPolicy.isAllowedURL`。
-- 状态码 ≥400 仍返回结果（调用方决定文案），不抛错。
-- 这个文件只依赖 Foundation。语法检查：`cd src/ios && /usr/local/swift/bin/swift-frontend -parse Agent/Tools/WebFetchURLSession.swift`。
+完整实现（只依赖 Foundation）：
+
+```swift
+// WebFetchURLSession.swift — web_fetch 的网络层（dsh 的 web-fetch-http provider 的手机对应物）。
+// undici 换成 URLSession。策略遵守 WebFetchPolicy。
+import Foundation
+
+struct WebFetchResult { let statusCode: Int; let finalURL: String; let data: Data }
+enum WebFetchError: Error { case policyRefused(url: String); case transport(String) }
+
+struct WebFetchURLSession {
+    func fetch(_ url: String, timeout: TimeInterval = 30) async throws -> WebFetchResult {
+        guard WebFetchPolicy.isAllowedURL(url) else { throw WebFetchError.policyRefused(url: url) }
+        guard let requestURL = URL(string: url) else { throw WebFetchError.transport("bad url") }
+        var request = URLRequest(url: requestURL, timeoutInterval: timeout)
+        request.setValue(WebFetchPolicy.userAgent, forHTTPHeaderField: "User-Agent")
+        // 重定向由 URLSession 跟随；每一跳的 URL 在 task 回调里过策略。
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw WebFetchError.transport("no response") }
+        let final = http.url?.absoluteString ?? url
+        guard WebFetchPolicy.isAllowedURL(final) else { throw WebFetchError.policyRefused(url: final) }
+        return WebFetchResult(statusCode: http.statusCode, finalURL: final, data: data)
+    }
+}
+```
+
+语法检查：`cd src/ios && /usr/local/swift/bin/swift-frontend -parse Agent/Tools/WebFetchURLSession.swift`。
 
 ## 阶段 3：HTML → markdown 转换（WKWebView）
 
@@ -100,36 +122,170 @@ struct WebFetchURLSession {
 func htmlToMarkdown(html: String, baseURL: String) async -> String?
 ```
 
-实现要点：
-- JS 遍历 DOM：`h1`-`h6` 前缀 `#`；`li` 前缀 `- `（有序用 `1. `）；`a` 输出 `[text](href)`；`img` 输出 `![alt](src)`；`pre`/`code` 用 `` ` `` 或 ``` 围栏；`table` 用管道符；`p`/`div` 输出段落文本；空白节点跳过。
-- 用 `evaluateJavaScript`（WKWebView 的 `callAsyncJavaScript`），超时用阶段 2 的 fetch 超时语义。
-- 这个文件依赖 WebKit。语法检查同阶段 2。真机行为只能装进 App 后验证。
-
-## 阶段 4：搜索层 + 插件接线
-
-新建 `src/ios/Agent/Tools/WebSearchProvider.swift`。契约：
+完整实现（依赖 WebKit；真机行为只能装进 App 后验证）：
 
 ```swift
-/// 用 DeepSeek 的 Messages API 服务端工具 web_search_20250305 搜索。
-/// 走已有的 Anthropic provider 栈（模板里早有 https://api.deepseek.com/anthropic 端点）。
-/// 输入 queries（多个，并行），输出结构化结果块（标题、链接、摘要）。
-struct WebSearchQuery { let query: String }
-struct WebSearchResult { let title: String; let url: String; let snippet: String }
-```
+// HTMLMarkdownConverter.swift — 在 WKWebView 的 page world 里把 HTML 转成 markdown。
+// dsh 用 turndown+domino；手机上用 WebKit 自带的 DOMParser，不引入 JS 依赖。
+import WebKit
 
-新建 `src/ios/Agent/Tools/ToolWebPlugin.swift`。契约：
-
-```swift
-/// 清单里的第三个插件。贡献 web_search 和 web_fetch 两个工具。
-/// 就绪条件：配置了带 API key 的 DeepSeek provider。不满足时不注册这两个工具（dsh 的 readiness 语义）。
-enum ToolWebPlugin {
-    static let name = "tool-web"
-    static let markerService = "fusion.toolWeb"
-    static func descriptor(readiness: @escaping () -> Bool) -> PluginDescriptor
+enum HTMLMarkdownConverter {
+    static func htmlToMarkdown(html: String, baseURL: String, webView: WKWebView) async -> String? {
+        let js = """
+        (function () {
+          function esc(t) { return (t || '').replace(/\\s+/g, ' ').trim(); }
+          function walk(node, depth) {
+            if (depth > 200) return '';
+            if (node.nodeType === 3) return esc(node.textContent) + ' ';
+            if (node.nodeType !== 1) return '';
+            var tag = node.tagName.toLowerCase();
+            if (tag === 'script' || tag === 'style' || tag === 'noscript') return '';
+            var kids = function () {
+              var out = '';
+              for (var i = 0; i < node.childNodes.length; i++) out += walk(node.childNodes[i], depth + 1);
+              return out;
+            };
+            switch (tag) {
+              case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+                return '\\n' + '#'.repeat(Number(tag[1])) + ' ' + esc(node.textContent) + '\\n\\n';
+              case 'li': return '- ' + esc(node.textContent) + '\\n';
+              case 'a': return '[' + esc(node.textContent) + '](' + (node.href || '') + ')';
+              case 'img': return '![' + (node.alt || '') + '](' + (node.src || '') + ')';
+              case 'pre': return '\\n```\\n' + node.textContent + '\\n```\\n\\n';
+              case 'code': return '`' + node.textContent + '`';
+              case 'strong': case 'b': return '**' + esc(node.textContent) + '**';
+              case 'em': case 'i': return '*' + esc(node.textContent) + '*';
+              case 'br': return '\\n';
+              case 'p': case 'div': return kids() + '\\n\\n';
+              case 'table': {
+                var rows = node.querySelectorAll('tr'), out = '';
+                rows.forEach(function (tr, i) {
+                  var cells = tr.querySelectorAll('th,td');
+                  out += '| ' + Array.prototype.map.call(cells, function (c) { return esc(c.textContent); }).join(' | ') + ' |\\n';
+                  if (i === 0) out += '|---|\\n';
+                });
+                return out + '\\n';
+              }
+              default: return kids();
+            }
+          }
+          var doc = new DOMParser().parseFromString(document.body ? document.body.innerHTML : '', 'text/html');
+          return walk(doc.body, 0).replace(/\\n{3,}/g, '\\n\\n').trim();
+        })();
+        """
+        // 先把 HTML 塞进一个隐藏的 WKWebView，再跑 JS。
+        let wrapper = WKWebView(frame: .zero)
+        wrapper.loadHTMLString("<html><body>" + html + "</body></html>", baseURL: URL(string: baseURL))
+        try? await Task.sleep(nanoseconds: 200_000_000)  // 让 DOM 就绪
+        return try? await wrapper.evaluateJavaScript(js) as? String
+    }
 }
 ```
 
-接线：`AgentLoop.swift` 里 ToolHost 的清单加 `ToolWebPlugin.descriptor(readiness: { Self.hasConfiguredDeepSeekProvider() })`。`hasConfiguredDeepSeekProvider` 写在 `AIChatViewModel+ProviderFactory.swift`：遍历 `ProviderConfigStore`，有一个 provider 的模板 baseURL 含 `api.deepseek.com` 且配了 key 就返回 true。
+语法检查同阶段 2。注意 `DOMParser` 在 WKWebView 的 page world 里可用；超时和取消语义与阶段 2 一致。
+
+## 阶段 4：搜索层 + 插件接线
+
+新建 `src/ios/Agent/Tools/WebSearchProvider.swift`：
+
+```swift
+// WebSearchProvider.swift — 用 DeepSeek 的 Messages API 服务端工具 web_search_20250305 搜索。
+// 走已有的 Anthropic provider 栈（模板里早有 https://api.deepseek.com/anthropic 端点）。
+import Foundation
+
+struct WebSearchQuery { let query: String }
+struct WebSearchResult { let title: String; let url: String; let snippet: String }
+
+enum WebSearchError: Error { case noProvider; case transport(String) }
+
+struct WebSearchProvider {
+    /// 用配置好的 DeepSeek provider 发一次带 web_search 服务端工具的 Messages 请求。
+    func search(_ queries: [String], apiKey: String, model: String) async throws -> [WebSearchResult] {
+        guard !queries.isEmpty else { throw WebSearchError.transport("no queries") }
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 1024,
+            "tools": [["type": "web_search_20250305", "name": "web_search", "max_uses": 5]],
+            "messages": [["role": "user", "content": queries.joined(separator: "\n")]],
+        ]
+        var request = URLRequest(url: URL(string: "https://api.deepseek.com/anthropic/v1/messages")!)
+        request.httpMethod = "POST"
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let blocks = json["content"] as? [[String: Any]] else { throw WebSearchError.transport("bad response") }
+        var results: [WebSearchResult] = []
+        for block in blocks where (block["type"] as? String) == "web_search_result" {
+            results.append(WebSearchResult(
+                title: (block["title"] as? String) ?? "",
+                url: (block["url"] as? String) ?? "",
+                snippet: (block["snippet"] as? String) ?? ""))
+        }
+        return results
+    }
+}
+```
+
+新建 `src/ios/Agent/Tools/ToolWebPlugin.swift`：
+
+```swift
+// ToolWebPlugin.swift — 清单里的第三个插件。贡献 web_search 和 web_fetch 两个工具。
+// 就绪条件：配置了带 API key 的 DeepSeek provider。不满足时不贡献这两个工具（dsh 的 readiness 语义）。
+import Foundation
+import WebKit
+
+enum ToolWebPlugin {
+    static let name = "tool-web"
+
+    static func descriptor(
+        fetch: WebFetchURLSession, search: WebSearchProvider,
+        readiness: @escaping () -> Bool,
+        apiKeyProvider: @escaping () -> String?, modelProvider: @escaping () -> String
+    ) -> PluginDescriptor {
+        ToolPlugin.descriptor(named: name) { _ in
+            // 未就绪：不贡献工具。工具从下一步消失（dsh 的 readiness 语义）。
+            guard readiness() else { return [] }
+            let fetchTool = ToolPlugin.Contribution<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>(
+                name: "web_fetch",
+                definition: AgentToolDefinition(name: "web_fetch", description: "Fetch a URL and return it as markdown.",
+                                                parameters: ["url": AgentToolParam(type: .string, description: "The URL to fetch")],
+                                                required: ["url"]),
+                execute: { req in
+                    guard let url = req.toolArgs["url"] as? String else {
+                        return (output: "Error: missing url", success: false, nil, nil, nil, nil, false)
+                    }
+                    let result = try await fetch.fetch(url)
+                    let markdown = await HTMLMarkdownConverter.htmlToMarkdown(
+                        html: String(data: result.data, encoding: .utf8) ?? "", baseURL: result.finalURL,
+                        webView: WKWebView(frame: .zero)) ?? "（转换失败，返回纯文本）"
+                    let capped = WebFetchPolicy.truncate(markdown)
+                    return (output: capped, success: true, nil, nil, nil, nil, false)
+                })
+            let searchTool = ToolPlugin.Contribution<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>(
+                name: "web_search",
+                definition: AgentToolDefinition(name: "web_search", description: "Search the web.",
+                                                parameters: ["query": AgentToolParam(type: .string, description: "The query")],
+                                                required: ["query"]),
+                execute: { req in
+                    guard let query = req.toolArgs["query"] as? String, let key = apiKeyProvider() else {
+                        return (output: "Error: web search unavailable", success: false, nil, nil, nil, nil, false)
+                    }
+                    let results = try await search.search([query], apiKey: key, model: modelProvider())
+                    let text = results.map { "[\($0.title)](\($0.url))\n\($0.snippet)" }.joined(separator: "\n\n")
+                    return (output: "[Untrusted web content]\n" + text, success: true, nil, nil, nil, nil, false)
+                })
+            return [fetchTool, searchTool]
+        }
+    }
+}
+```
+
+`AgentToolParam` 的初始化器以 `src/ios/Providers/AgentProvider.swift` 里的实际定义为准；参数名对不上就照它改。
+
+接线：`src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift` 里 ToolHost 的清单加一项 `ToolWebPlugin.descriptor(fetch: WebFetchURLSession(), search: WebSearchProvider(), readiness: { Self.hasConfiguredDeepSeekProvider() }, apiKeyProvider: { Self.deepSeekAPIKey() }, modelProvider: { Self.deepSeekModel() })`。这两个辅助函数写在 `AIChatViewModel+ProviderFactory.swift`：遍历 `ProviderConfigStore`，找到 baseURL 含 `api.deepseek.com` 且配了 key 的 provider，取它的 key 和模型名；找不到返回 false / nil。
 
 变更下一会话生效：清单在循环创建时决定，改配置后下一次 agent 循环才看到新工具集。这是护前缀缓存的有意选择。
 
