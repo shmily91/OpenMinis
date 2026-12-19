@@ -20,7 +20,7 @@ enum MinisToolbarPriority {
     // [P-ci-sdk-guard] ToolbarItemVisibilityPriority exists only in the iOS 27 SDK.
     // Building with an older SDK (the Intel CI image ships Xcode 26.6) must still
     // compile: the priority is then ignored and every item keeps its usual behaviour.
-    #if compiler(>=6.3)
+    #if compiler(>=7.0)
     @available(iOS 27.0, *)
     fileprivate var system: ToolbarItemVisibilityPriority {
         switch self {
@@ -37,7 +37,7 @@ extension ToolbarContent {
     /// See `MinisToolbarPriority`.
     @ToolbarContentBuilder
     func minisVisibilityPriority(_ priority: MinisToolbarPriority) -> some ToolbarContent {
-        #if compiler(>=6.3)
+        #if compiler(>=7.0)
         if #available(iOS 27.0, *) {
             self.visibilityPriority(priority.system)
         } else {
