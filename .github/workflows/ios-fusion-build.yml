@@ -36,9 +36,11 @@ concurrency:
 
 jobs:
   build:
-    # The arm64 hosted pool was capacity constrained (a job was never acquired);
-    # the Intel pool builds the same Xcode projects.
-    runs-on: macos-15-intel
+    # macos-26 (Intel): Xcode 26.6 by default. The project needs the iOS 26.2
+    # SDK and Swift 6.2 (`nonisolated(nonsending)`); macos-15-intel ships only
+    # Xcode 16.4. Intel also sidesteps the arm64 pool's capacity constraint
+    # (a job there was never acquired by a runner).
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       CONFIGURATION: ${{ github.event.inputs.configuration || 'Debug' }}
