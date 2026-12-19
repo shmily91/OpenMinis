@@ -53,7 +53,7 @@ struct FoldAvoidance: ViewModifier {
         // [P-ci-sdk-guard] GeometryProxy.reservedRegions exists only in the iOS 27.1+ SDK.
         // Building with an older SDK (the Intel CI image ships Xcode 26.6) must still
         // compile: report no fold clearance there.
-        #if __IPHONEOS_OS_VERSION_MAX_ALLOWED >= 270100
+        #if compiler(>=6.3)  // Xcode 27 ships Swift 6.3+; Xcode 26.x ships Swift 6.2
         let own = CGRect(origin: .zero, size: proxy.size)
         let folds = proxy.reservedRegions(kind: .division).filter(\.isActive).map(\.frame)
         return clearance(of: own, from: folds, maxShift: maxShift)

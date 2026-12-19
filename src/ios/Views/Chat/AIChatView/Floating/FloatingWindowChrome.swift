@@ -68,7 +68,7 @@ private struct FloatingFoldReader: View {
         // Building with an older SDK (the Intel CI image ships Xcode 26.6) must still
         // compile: report no folds there. Cosmetic only — floating chrome may sit under
         // the side button on 27-era devices when built this way.
-        #if __IPHONEOS_OS_VERSION_MAX_ALLOWED >= 270100
+        #if compiler(>=6.3)  // Xcode 27 ships Swift 6.3+; Xcode 26.x ships Swift 6.2
         let width = proxy.size.width
         return proxy.reservedRegions(kind: .division).filter(\.isActive).map(\.frame).map { f in
             direction == .rightToLeft ? CGRect(x: width - f.maxX, y: f.minY, width: f.width, height: f.height) : f
