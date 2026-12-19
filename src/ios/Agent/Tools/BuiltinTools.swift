@@ -46,7 +46,11 @@ extension AIChatViewModel {
         func definition(_ name: String) -> AgentToolDefinition {
             defs[name] ?? AgentToolDefinition(name: name, description: "", parameters: [:], required: [])
         }
-        return ToolPlugin.descriptor(named: "builtin-tools") { [weak self] _ in
+        // Explicit return type: the `return []` fallback below gives the
+        // compiler nothing to infer Def/Req/Res from.
+        return ToolPlugin.descriptor(
+            named: "builtin-tools"
+        ) { [weak self] _ -> [ToolPlugin.Contribution<AgentToolDefinition, ToolExecRequest, BuiltinToolResult>] in
             // The dispatcher holds `self` for the whole call, so this is
             // unreachable in practice; an empty contribution list would route
             // the call to the unknown-tool path rather than crash.
