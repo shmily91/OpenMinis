@@ -16,8 +16,9 @@
 | iSH 四件套 `libish.a` `libish_emu.a` `libfakefs.a` `libish_aot.a` | `deps/libs/` | `build_ish.sh`（要 meson、llvm） |
 | iSH 头文件 | `deps/include/` | 同上 |
 | `alpine-rootfs.zip`、`libvdso.so.elf`、`RootfsPatch.bundle/` | `deps/resources/` | `prepare_alpine_rootfs.sh`（要 libarchive）、`build_ish.sh` 的 VDSO 段 |
-| `libmp3lame.a` + 头 | `deps/lame-build/` | `build_lame.sh` |
 | `librclone.a` + `librclone.h` | `deps/build/rclone/device/` | `build_rclone_ios.sh`（要 go） |
+
+LAME 不在此列：手机交叉编出来的 `libmp3lame.a` 在 runner 上过不了 FFmpeg 的链接检查（`libmp3lame >= 3.98.3 not found`），runner 自己编只要两分钟。
 
 FFmpeg 不在此列：runner 自己能编（源码站不限速，约 7 分钟）。
 
@@ -26,11 +27,12 @@ FFmpeg 不在此列：runner 自己能编（源码站不限速，约 7 分钟）
 在仓库根目录运行：
 
 ```sh
-tar -czf /tmp/fusion-prebuilt.tgz \
-  deps/libs deps/include deps/resources deps/lame-build deps/build/rclone/device
+tar -czhf /tmp/fusion-prebuilt.tgz \
+  --exclude='deps/resources/alpine-rootfs' \
+  deps/libs deps/include deps/resources deps/build/rclone/device
 ```
 
-你看到一个几十 MB 的 tgz（`librclone.a` 占大头，压缩后约十几 MB）。
+你看到一个约 20 MB 的 tgz（`librclone.a` 占大头，压缩后约十几 MB）。
 
 ## 步骤 2：把产物放进仓库的一个专用分支
 

@@ -85,6 +85,13 @@ jobs:
           [ -f src/ios/Configs/ProviderCustomization.xcconfig ] || \
             cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
 
+      - name: Build LAME (upstream script)
+        # Built on the runner: a LAME archive cross-built on the phone failed
+        # FFmpeg's link check ("libmp3lame >= 3.98.3 not found").
+        run: |
+          set -euo pipefail
+          ./deps/build_lame.sh
+
       - name: Build FFmpeg (upstream script)
         run: |
           set -euo pipefail
