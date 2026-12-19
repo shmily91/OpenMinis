@@ -65,22 +65,6 @@ jobs:
           git show FETCH_HEAD:prebuilt/fusion-prebuilt.tgz > /tmp/fusion-prebuilt.tgz
           tar -xzf /tmp/fusion-prebuilt.tgz -C .
           ls deps/libs deps/resources deps/build/rclone/device
-      - name: Rebuild the static archives with the runner's ar
-        # ld64 rejects the llvm-ar symbol index ("archive member '//' is not a
-        # mach-o file"). Extract and re-archive with the runner's own ar so the
-        # index format is the one ld64 expects.
-        run: |
-          set -euo pipefail
-          root=$PWD
-          for a in deps/libs/libish.a deps/libs/libish_emu.a deps/libs/libfakefs.a deps/libs/libish_aot.a deps/build/rclone/device/librclone.a; do
-            d=$(mktemp -d)
-            (cd "$d" && ar x "$root/$a")
-            rm -f "$root/$a"
-            (cd "$d" && ar rcs "$root/$a" ./*.o)
-            rm -rf "$d"
-          done
-          ls -la deps/libs deps/build/rclone/device
-
       - name: Package rclone as an XCFramework
         run: |
           set -euo pipefail
