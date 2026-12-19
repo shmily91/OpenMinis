@@ -64,10 +64,18 @@ private struct FloatingFoldReader: View {
 
     private func folds(_ proxy: GeometryProxy) -> [CGRect] {
         guard #available(iOS 27.1, *) else { return [] }
+        // [P-ci-sdk-guard] GeometryProxy.reservedRegions exists only in the iOS 27.1+ SDK.
+        // Building with an older SDK (the Intel CI image ships Xcode 26.6) must still
+        // compile: report no folds there. Cosmetic only — floating chrome may sit under
+        // the side button on 27-era devices when built this way.
+        #if __IPHONEOS_OS_VERSION_MAX_ALLOWED >= 270100
         let width = proxy.size.width
         return proxy.reservedRegions(kind: .division).filter(\.isActive).map(\.frame).map { f in
             direction == .rightToLeft ? CGRect(x: width - f.maxX, y: f.minY, width: f.width, height: f.height) : f
         }
+        #else
+        return []
+        #endif
     }
 
     private func report(_ proxy: GeometryProxy) {
