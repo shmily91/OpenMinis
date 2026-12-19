@@ -28,7 +28,19 @@ enum AppDirectories {
     /// be read or written here.
     static func appGroupContainer(_ groupID: String) -> URL? {
         #if os(iOS)
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        if let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+            return shared
+        }
+        // [P-fusion-sandbox-fallback] No App Group entitlement: the fusion build
+        // signs with a free account, which cannot grant App Groups, so the group
+        // container is nil. Fall back to the app's own Application Support so the
+        // app boots with its own data instead of trapping on a force unwrap.
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("AppGroup-\(groupID)", isDirectory: true)
+        if let url {
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        return url
         #else
         let url = URL(fileURLWithPath: MinisHomeDirectory(), isDirectory: true)
             .appendingPathComponent("AppGroup", isDirectory: true)
