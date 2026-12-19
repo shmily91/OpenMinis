@@ -79,5 +79,5 @@ if [ ${#objs[@]} -eq 0 ]; then
 fi
 
 rm -f "$OUT"
-llvm-ar rcs "$OUT" "${objs[@]}"
+xcrun libtool -static -o "$OUT" "${objs[@]}"
 echo "✅ $OUT ($(du -h "$OUT" | cut -f1), ${#images[@]} image(s))"

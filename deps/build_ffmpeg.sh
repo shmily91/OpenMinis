@@ -185,7 +185,7 @@ patch_main_symbol() {
         return
     fi
 
-    sed -i 's/^int main(int argc, char \*\*argv)/int ffmpeg_main(int argc, char **argv)/' "$FFMPEG_C"
+    sed -i '' 's/^int main(int argc, char \*\*argv)/int ffmpeg_main(int argc, char **argv)/' "$FFMPEG_C"
 
     if grep -q 'int ffmpeg_main(' "$FFMPEG_C"; then
         log_success "main() renamed to ffmpeg_main()"
@@ -247,7 +247,7 @@ configure_ffmpeg() {
     log_info "Configuring FFmpeg for $PLATFORM arm64..."
 
     IOS_SDK=$(xcrun --sdk "$PLATFORM" --show-sdk-path)
-    CC="clang -target arm64-apple-ios14.0 -fuse-ld=lld"
+    CC="$(xcrun --sdk "$PLATFORM" -f clang)"
 
     mkdir -p "$BUILD_DIR"
 
@@ -267,14 +267,14 @@ configure_ffmpeg() {
         LAME_LDFLAGS=""
     fi
 
-    ./configure --nm=llvm-nm \
+    ./configure \
         --prefix="$BUILD_DIR/install" \
         --enable-cross-compile \
         --arch=arm64 \
         --target-os=darwin \
         --cc="$CC" \
         --sysroot="$IOS_SDK" \
-        --extra-cflags="-arch arm64 $MIN_FLAG -DCONFIG_FFMPEG_MAIN=1 $LAME_CFLAGS" \
+        --extra-cflags="-arch arm64 $MIN_FLAG -fembed-bitcode -DCONFIG_FFMPEG_MAIN=1 $LAME_CFLAGS" \
         --extra-ldflags="-arch arm64 $MIN_FLAG -isysroot $IOS_SDK $LAME_LDFLAGS" \
         --enable-pic \
         --enable-videotoolbox \
@@ -316,7 +316,7 @@ build_ffmpeg() {
     log_info "Building FFmpeg..."
 
     cd "$FFMPEG_DIR"
-    make -j1  # OOM discipline: parallel clang jobs under iSH emulation exhaust memory
+    make -j$(sysctl -n hw.ncpu)
     make install
     cd "$SCRIPT_DIR"
 
@@ -330,7 +330,7 @@ build_fftools() {
     log_info "Building fftools (ffmpeg_main)..."
 
     IOS_SDK=$(xcrun --sdk "$PLATFORM" --show-sdk-path)
-    CC="clang -target arm64-apple-ios14.0 -fuse-ld=lld"
+    CC="$(xcrun --sdk "$PLATFORM" -f clang)"
     INSTALL_DIR="$BUILD_DIR/install"
 
     FFTOOLS_OBJ_DIR="$BUILD_DIR/fftools-objs"
@@ -400,7 +400,7 @@ package_framework() {
 
     INSTALL_DIR="$BUILD_DIR/install"
     IOS_SDK=$(xcrun --sdk "$PLATFORM" --show-sdk-path)
-    CC="clang -target arm64-apple-ios14.0 -fuse-ld=lld"
+    CC="$(xcrun --sdk "$PLATFORM" -f clang)"
 
     # Clean previous output
     rm -rf "$FRAMEWORK_DIR"

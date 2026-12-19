@@ -97,11 +97,11 @@ fi
 log_info "Configuring LAME for $PLATFORM arm64..."
 
 IOS_SDK=$(xcrun --sdk "$PLATFORM" --show-sdk-path)
-CC="clang -target arm64-apple-ios14.0 -fuse-ld=lld"
+CC="$(xcrun --sdk "$PLATFORM" -f clang)"
 
 export CC
-export CFLAGS="$MIN_FLAG -isysroot $IOS_SDK -Oz -fPIC -Wno-implicit-function-declaration"
-export LDFLAGS="$MIN_FLAG -isysroot $IOS_SDK -fuse-ld=lld"
+export CFLAGS="-arch arm64 $MIN_FLAG -isysroot $IOS_SDK -fembed-bitcode -Oz -fPIC -Wno-implicit-function-declaration"
+export LDFLAGS="-arch arm64 $MIN_FLAG -isysroot $IOS_SDK"
 
 cd "$SOURCE_DIR"
 
@@ -116,7 +116,7 @@ cd "$SOURCE_DIR"
     --with-pic
 
 log_info "Building LAME..."
-make -j$(nproc)
+make -j$(sysctl -n hw.ncpu)
 make install
 
 cd "$SCRIPT_DIR"
